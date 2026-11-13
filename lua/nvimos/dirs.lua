@@ -47,13 +47,18 @@ function M.list()
   return { source = 'oldfiles', dirs = recent(100) }
 end
 
---- :cd to `path`; returns the new cwd. Doesn't count as a use for genja-startdirs.
+--- :cd to `path`; returns the new cwd. Counts as a use for genja-startdirs when it is there
+--- (like its picker's `go`).
 function M.set(path)
   local p = norm(path)
   if not is_dir(p) then
     error('nvimos: not a directory: ' .. p)
   end
   vim.cmd.cd(vim.fn.fnameescape(p))
+  local ok, sd = pcall(require, 'genja-startdirs')
+  if ok and type(sd) == 'table' and type(sd.touch) == 'function' then
+    pcall(sd.touch, p)
+  end
   return vim.fs.normalize(vim.fn.getcwd())
 end
 

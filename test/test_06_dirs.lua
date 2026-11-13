@@ -43,6 +43,18 @@ return {
     end,
   },
   {
+    'dirs: set counts a use with genja-startdirs when it is there',
+    function()
+      local d = h.repo()
+      local n = h.nvim()
+      n:lua("package.loaded['genja-startdirs'] = { touched = {}, touch = function(p) table.insert(package.loaded['genja-startdirs'].touched, p) end }")
+      n:lua("return require('nvimos.dirs').set(...)", d)
+      local touched = n:lua("return package.loaded['genja-startdirs'].touched")
+      h.eq(1, #touched)
+      h.eq(d:lower(), vim.fs.normalize(touched[1]):lower())
+    end,
+  },
+  {
     'dirs: plugin_root is the dir with lua/nvimos',
     function()
       local n = h.nvim()
