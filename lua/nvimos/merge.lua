@@ -202,10 +202,15 @@ function M.finish(base, head, path)
       end
     end
   end
-  local old = vim.trim(repo.git({ 'rev-parse', '--verify', 'refs/heads/' .. base }))
-  -- a retry after a refused finish has the merge commit already: only commit a merge in progress
+  -- a retry after a refused finish has the merge commit already: only commit a merge in progress.
+  -- `old` is the commit the merge started from (the worktree's HEAD, or the merge commit's first
+  -- parent), not where base is now: a base that moved meanwhile must refuse, not be overwritten.
+  local old
   if pcall(repo.git, { 'rev-parse', '-q', '--verify', 'MERGE_HEAD' }, { cwd = path }) then
+    old = vim.trim(repo.git({ 'rev-parse', 'HEAD' }, { cwd = path }))
     repo.git({ 'commit', '-q', '-m', ("Merge branch '%s' into %s"):format(head, base) }, { cwd = path })
+  else
+    old = vim.trim(repo.git({ 'rev-parse', 'HEAD^1' }, { cwd = path }))
   end
   local commit = vim.trim(repo.git({ 'rev-parse', 'HEAD' }, { cwd = path }))
   -- base checked out here: its folder moves with it. The files the merge changes must not hold

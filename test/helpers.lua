@@ -35,6 +35,12 @@ function M.tmpdir()
   return d
 end
 
+--- Remove `path` at cleanup too (a folder the plugin made, such as a merge worktree).
+function M.keep(path)
+  tmpdirs[#tmpdirs + 1] = path
+  return path
+end
+
 function M.cleanup()
   for _, c in ipairs(open) do
     pcall(c.close, c)
