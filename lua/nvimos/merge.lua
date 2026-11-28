@@ -438,6 +438,12 @@ function M.rebase(base, head)
   return new
 end
 
+--- Show buffer `buf` in a new tab (`:tab sbuffer`): the unsaved buffer a merge refused on, so I can
+--- save or drop its changes.
+function M.open_buffer(buf)
+  vim.cmd(('tab sbuffer %d'):format(buf))
+end
+
 --- Throw the merge away: `merge --abort` and remove the worktree.
 function M.abort(path)
   pcall(repo.git, { 'merge', '--abort' }, { cwd = path })

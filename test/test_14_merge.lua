@@ -176,6 +176,17 @@ return {
     end,
   },
   {
+    'merge: open_buffer shows the refused buffer in a new tab',
+    function()
+      local d = editing(nil)
+      local n = h.nvim({ cwd = d })
+      local buf = n:lua('vim.cmd.edit(...); return vim.api.nvim_get_current_buf()', d .. '/b.txt')
+      n:lua('vim.cmd.enew()')
+      M(n, 'open_buffer', buf)
+      h.eq({ 2, buf }, n:lua('return { #vim.api.nvim_list_tabpages(), vim.api.nvim_get_current_buf() }'))
+    end,
+  },
+  {
     'merge: an open buffer on a merged file shows the merged text afterwards',
     function()
       local d = editing(nil)
