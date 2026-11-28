@@ -78,25 +78,37 @@ local EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 
 --- The History graph: the commits of the local branches and of origin's main / master (when
 --- there), newest first in topological order, at most limit (500):
---- { { sha, parents = { sha... }, author, date, subject, refs = { 'main', 'origin/main', 'tag: v1' } } }.
-function M.graph(limit)
-  local fmt = table.concat({ '%H', '%P', '%an', '%at', '%s', '%D' }, '%x1f') .. '%x1e'
-  local args = {
-    'log', '--topo-order', '-n', tostring(limit or 500), '--format=' .. fmt,
+--- { { sha, parents = { sha... }, author, date, cdate, subject, refs = { 'main', 'origin/main', 'tag: v1' } } }.
+--- opts (all optional): skip (pages), since (git's --since, '30.days.ago'), path (only commits
+--- that touched it, parents rewritten), revs (these revisions instead of the branches: '^main', 'PR-a').
+function M.graph(limit, opts)
+  opts = opts or {}
+  local fmt = table.concat({ '%H', '%P', '%an', '%at', '%s', '%D', '%ct' }, '%x1f') .. '%x1e'
+  local args = { 'log', '--topo-order', '-n', tostring(limit or 500), '--format=' .. fmt }
+  if (opts.skip or 0) > 0 then args[#args + 1] = '--skip=' .. opts.skip end
+  if (opts.since or '') ~= '' then args[#args + 1] = '--since=' .. opts.since end
+  local path = opts.path or ''
+  if path ~= '' then args[#args + 1] = '--parents' end
+  vim.list_extend(args, {
     '--decorate-refs=refs/heads', '--decorate-refs=refs/remotes/origin', '--decorate-refs=refs/tags',
-    '--branches',
-  }
-  for _, name in ipairs({ 'main', 'master' }) do
-    local ref = 'refs/remotes/origin/' .. name
-    if vim.trim(repo.git({ 'rev-parse', '--verify', '-q', ref }, { ok_codes = { 0, 1 } })) ~= '' then
-      args[#args + 1] = ref
+  })
+  if opts.revs and #opts.revs > 0 then
+    vim.list_extend(args, opts.revs)
+  else
+    args[#args + 1] = '--branches'
+    for _, name in ipairs({ 'main', 'master' }) do
+      local ref = 'refs/remotes/origin/' .. name
+      if vim.trim(repo.git({ 'rev-parse', '--verify', '-q', ref }, { ok_codes = { 0, 1 } })) ~= '' then
+        args[#args + 1] = ref
+      end
     end
   end
   args[#args + 1] = '--'
+  if path ~= '' then args[#args + 1] = path end
   local list = {}
   for _, rec in ipairs(vim.split(repo.git(args), REC, { plain = true })) do
     local f = vim.split(vim.trim(rec), SEP, { plain = true })
-    if #f >= 6 then
+    if #f >= 7 then
       list[#list + 1] = {
         sha = f[1],
         parents = vim.split(f[2], ' ', { plain = true, trimempty = true }),
@@ -104,6 +116,7 @@ function M.graph(limit)
         date = tonumber(f[4]),
         subject = f[5],
         refs = vim.split(f[6], ', ', { plain = true, trimempty = true }),
+        cdate = tonumber(f[7]),
       }
     end
   end
@@ -112,12 +125,13 @@ end
 
 --- One commit for the History detail: { sha, parents, author, email, date, committer,
 --- committer_date, message, files }, files from diffparse against the first parent (what a merge
---- brought in), or against the empty tree for a root commit.
-function M.commit_info(sha)
+--- brought in), or against the empty tree for a root commit. combined on a merge: no files, but
+--- raw = `git show --cc` (what the merge itself did), which the GUI parses.
+function M.commit_info(sha, combined)
   local fmt = table.concat({ '%H', '%P', '%an', '%ae', '%at', '%cn', '%ct', '%B' }, '%x1f')
   local f = vim.split(repo.git({ 'show', '-s', '--format=' .. fmt, sha, '--' }), SEP, { plain = true })
   local parents = vim.split(f[2] or '', ' ', { plain = true, trimempty = true })
-  return {
+  local info = {
     sha = f[1],
     parents = parents,
     author = f[3],
@@ -125,9 +139,16 @@ function M.commit_info(sha)
     date = tonumber(f[5]),
     committer = f[6],
     committer_date = tonumber(f[7]),
-    message = vim.trim(f[8] or ''),
-    files = diffparse.parse(repo.git(diff_args({ parents[1] or EMPTY_TREE, f[1], '--' }))),
+    message = vim.trim(table.concat(vim.list_slice(f, 8), SEP)),
   }
+  if combined and #parents > 1 then
+    info.combined = true
+    info.files = {}
+    info.raw = repo.git({ 'show', '--no-ext-diff', '--cc', '--format=', f[1], '--' })
+  else
+    info.files = diffparse.parse(repo.git(diff_args({ parents[1] or EMPTY_TREE, f[1], '--' })))
+  end
+  return info
 end
 
 --- What head changed since it left base (base...head), like a pull request.

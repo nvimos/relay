@@ -95,6 +95,28 @@ return {
     end,
   },
   {
+    'git read: graph pages, revs and path; commit_info combined on a merge',
+    function()
+      local d = pr_repo()
+      h.git(d, 'merge', '-q', '--no-ff', '-m', 'merge feature', 'feature')
+      local n = h.nvim({ cwd = d })
+      local all = n:lua("return require('nvimos.git').graph(...)", 50)
+      local page = n:lua("return require('nvimos.git').graph(...)", 1, { skip = 1 })
+      h.eq(all[2].sha, page[1].sha)
+      local only = n:lua("return require('nvimos.git').graph(...)", 50, { revs = { '^main~1', 'feature' } })
+      h.eq(2, #only)
+      local c = n:lua("return require('nvimos.git').graph(...)", 50, { path = 'c.txt' })
+      h.eq(1, #c)
+      h.eq('add c | drop b', c[1].subject)
+      h.ok(all[1].cdate > 0, vim.inspect(all[1]))
+      local merge = n:lua("return require('nvimos.git').commit_info(...)", all[1].sha, true)
+      h.eq(true, merge.combined)
+      h.eq('string', type(merge.raw))
+      local plain = n:lua("return require('nvimos.git').commit_info(...)", all[1].sha, false)
+      h.ok(#plain.files >= 2, vim.inspect(plain.files))
+    end,
+  },
+  {
     'git read: diff detects renames',
     function()
       local d = h.repo()
