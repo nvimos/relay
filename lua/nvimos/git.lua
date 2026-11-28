@@ -47,6 +47,20 @@ function M.branches()
   return { current = info and repo.head(info.git_dir) or vim.NIL, branches = list }
 end
 
+--- Local branches already merged into base: their names, without base itself and without
+--- branches that point at base's tip (they have nothing of their own yet).
+function M.merged(base)
+  local tip = vim.trim(repo.git({ 'rev-parse', base }))
+  local fmt = '%(refname:short)%1f%(objectname)'
+  local out = repo.git({ 'for-each-ref', '--merged=' .. base, '--format=' .. fmt, 'refs/heads' })
+  local list = {}
+  for _, l in ipairs(lines(out)) do
+    local f = vim.split(l, SEP, { plain = true })
+    if f[1] ~= base and f[2] ~= tip then list[#list + 1] = f[1] end
+  end
+  return list
+end
+
 --- Commits in base..head, newest first: { { sha, short, author, date, subject } }.
 function M.log(base, head, max)
   local fmt = table.concat({ '%H', '%h', '%an', '%at', '%s' }, '%x1f')
