@@ -47,7 +47,160 @@ local function resolve(n, path)
   M(n, 'add', path, 'b.txt')
 end
 
+-- A clean merge onto the checked-out main: b.txt has five lines, feature changes line 1 and adds
+-- c.txt. My uncommitted edits: a.txt (the merge does not touch it) and b.txt at `line` (1: the same
+-- line as feature, 5: another one).
+local B = { 'b1', 'b2', 'b3', 'b4', 'b5' }
+local function editing(line)
+  local d = h.repo()
+  h.write(d .. '/b.txt', B)
+  h.git(d, 'commit', '-q', '-am', 'five lines')
+  h.git(d, 'checkout', '-q', '-b', 'feature')
+  local f = vim.deepcopy(B)
+  f[1] = 'feature'
+  h.write(d .. '/b.txt', f)
+  h.write(d .. '/c.txt', { 'new' })
+  h.git(d, 'add', '.')
+  h.git(d, 'commit', '-q', '-m', 'feature work')
+  h.git(d, 'checkout', '-q', 'main')
+  h.write(d .. '/a.txt', { 'my a' })
+  if line then
+    local mine = vim.deepcopy(B)
+    mine[line] = 'mine'
+    h.write(d .. '/b.txt', mine)
+  end
+  return d
+end
+
+local function git_merge(n, how)
+  return n:lua("return require('nvimos.git').merge(...)", 'main', 'feature', how)
+end
+
+local function merge_fails(n, how)
+  local ok, err = pcall(n.lua, n, "return require('nvimos.git').merge(...)", 'main', 'feature', how)
+  h.ok(not ok, 'merge should fail')
+  return tostring(err)
+end
+
+local function stashes(d)
+  return vim.trim(h.git(d, 'stash', 'list'))
+end
+
 return {
+  {
+    'merge: check names the merged files I am editing and their unsaved buffers',
+    function()
+      local d = editing(5)
+      local n = h.nvim({ cwd = d })
+      h.eq({ here = true, files = { 'b.txt' }, unsaved = {} }, M(n, 'check', 'main', 'feature', vim.NIL))
+      local buf = n:lua('vim.cmd.edit(...); vim.api.nvim_buf_set_lines(0, 0, 1, false, { "x" }); return vim.api.nvim_get_current_buf()', d .. '/b.txt')
+      h.eq({ { path = 'b.txt', buf = buf } }, M(n, 'check', 'main', 'feature', vim.NIL).unsaved)
+      h.git(d, 'checkout', '-q', '-b', 'mine')
+      h.eq({ here = false, files = {}, unsaved = {} }, M(n, 'check', 'main', 'feature', vim.NIL))
+    end,
+  },
+  {
+    'merge: an edit in a merged file refuses by default and with refuse; nothing moves',
+    function()
+      local d = editing(5)
+      local n = h.nvim({ cwd = d })
+      local before = sha(d, 'main')
+      h.ok(merge_fails(n):find('uncommitted changes in b.txt'))
+      h.ok(merge_fails(n, 'refuse'):find('uncommitted changes in b.txt'))
+      h.ok(merge_fails(n, 'later'):find('unknown choice'))
+      h.eq(before, sha(d, 'main'))
+      h.eq('mine', vim.fn.readfile(d .. '/b.txt')[5])
+    end,
+  },
+  {
+    'merge: stash, apply, pop keeps my edit on top of the merge and drops the stash',
+    function()
+      local d = editing(5)
+      local n = h.nvim({ cwd = d })
+      local r = git_merge(n, 'stash')
+      h.eq(r.commit, sha(d, 'main'))
+      h.eq({ 'dropped', false }, { r.stash, r.behind })
+      h.eq({ 'feature', 'b2', 'b3', 'b4', 'mine' }, vim.fn.readfile(d .. '/b.txt'))
+      h.eq({ 'my a' }, vim.fn.readfile(d .. '/a.txt'))
+      h.eq({ 'new' }, vim.fn.readfile(d .. '/c.txt'))
+      h.eq('', stashes(d))
+    end,
+  },
+  {
+    'merge: stash, apply, pop on the same lines leaves markers and keeps the stash',
+    function()
+      local d = editing(1)
+      local n = h.nvim({ cwd = d })
+      local r = git_merge(n, 'stash')
+      h.eq(r.commit, sha(d, 'main'))
+      h.eq('kept', r.stash)
+      h.ok(table.concat(vim.fn.readfile(d .. '/b.txt'), '\n'):find('<<<<<<<'), 'markers in b.txt')
+      h.ok(stashes(d):find('ops: merge feature', 1, true), stashes(d))
+    end,
+  },
+  {
+    'merge: discard throws my edit in a merged file away and keeps the others',
+    function()
+      local d = editing(5)
+      local n = h.nvim({ cwd = d })
+      local r = git_merge(n, 'discard')
+      h.eq(r.commit, sha(d, 'main'))
+      h.eq({ 'feature', 'b2', 'b3', 'b4', 'b5' }, vim.fn.readfile(d .. '/b.txt'))
+      h.eq({ 'my a' }, vim.fn.readfile(d .. '/a.txt'))
+      h.eq('M a.txt', vim.trim(h.git(d, 'status', '--porcelain')))
+    end,
+  },
+  {
+    'merge: behind moves main only and leaves the folder as it was',
+    function()
+      local d = editing(5)
+      local n = h.nvim({ cwd = d })
+      local r = git_merge(n, 'behind')
+      h.eq(r.commit, sha(d, 'main'))
+      h.eq(true, r.behind)
+      h.eq('mine', vim.fn.readfile(d .. '/b.txt')[5])
+      h.eq('b1', vim.fn.readfile(d .. '/b.txt')[1])
+      h.ok(not exists(d .. '/c.txt'), 'c.txt not written')
+    end,
+  },
+  {
+    'merge: an unsaved buffer on a merged file refuses with its buffer number, whatever the choice',
+    function()
+      local d = editing(nil)
+      local n = h.nvim({ cwd = d })
+      local buf = n:lua('vim.cmd.edit(...); vim.api.nvim_buf_set_lines(0, 0, 1, false, { "x" }); return vim.api.nvim_get_current_buf()', d .. '/b.txt')
+      local before = sha(d, 'main')
+      local err = merge_fails(n, 'stash')
+      h.ok(err:find(('b.txt (buffer %d) has unsaved changes, and the merge changes it'):format(buf), 1, true), err)
+      h.eq(before, sha(d, 'main'))
+    end,
+  },
+  {
+    'merge: an open buffer on a merged file shows the merged text afterwards',
+    function()
+      local d = editing(nil)
+      local n = h.nvim({ cwd = d })
+      n:lua('vim.cmd.edit(...)', d .. '/b.txt')
+      git_merge(n, 'refuse')
+      h.eq({ 'feature', 'b2', 'b3', 'b4', 'b5' }, n:lua('return vim.api.nvim_buf_get_lines(0, 0, -1, false)'))
+      h.eq({ 'my a' }, vim.fn.readfile(d .. '/a.txt'))
+    end,
+  },
+  {
+    'merge: finish takes the same choices for a merge from its worktree',
+    function()
+      local d = conflicting()
+      local n = h.nvim({ cwd = d })
+      local s = start(n)
+      resolve(n, s.path)
+      h.write(d .. '/b.txt', { 'mine' })
+      h.eq({ here = true, files = { 'b.txt' }, unsaved = {} }, M(n, 'check', 'main', 'feature', s.path))
+      local r = M(n, 'finish', 'main', 'feature', s.path, 'discard')
+      h.eq(r.commit, sha(d, 'main'))
+      h.eq({ 'feature' }, vim.fn.readfile(d .. '/b.txt'))
+      h.ok(not exists(s.path), 'worktree removed')
+    end,
+  },
   {
     'merge: the pre-flight names the conflicts and changes nothing',
     function()
@@ -128,7 +281,7 @@ return {
       h.ok(exists(s.path), 'worktree kept')
       h.git(d, 'checkout', '--', 'b.txt')
       n:lua('vim.cmd.edit(...); vim.api.nvim_buf_set_lines(0, 0, -1, false, { "unsaved" })', d .. '/b.txt')
-      h.ok(fails(n, 'finish', 'main', 'feature', s.path):find('unsaved changes in b.txt'))
+      h.ok(fails(n, 'finish', 'main', 'feature', s.path):find('b.txt (buffer ', 1, true))
       h.eq(before, sha(d, 'main'))
       -- the retry finds the merge commit already made and moves base from where the merge started
       n:lua('vim.cmd("edit!")')

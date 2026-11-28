@@ -156,11 +156,8 @@ function M.add(path, file)
   repo.git({ 'add', '--', file }, { cwd = path })
 end
 
---- Complete the merge in the worktree: verify (no unmerged path, no marker in a staged file), commit,
---- then move `base` to the merge commit with update-ref, guarded by the commit it had before. The
---- worktree is removed afterwards. Refused when `base` is checked out in the main checkout (the folder
---- would be left behind) or when `base` moved. Returns the merge commit's sha.
--- Move the branch `base` from `old` to `new`, guarded by `old` (update-ref): refused when it moved meanwhile.
+-- Move the branch `base` from `old` to `new`, guarded by `old` (update-ref): refused when it moved
+-- meanwhile. The error text starts with `nvimos: base moved during the merge`: Ops offers a rebase on it.
 local function move_base(base, new, old, head)
   local moved = pcall(repo.git, { 'update-ref', '-m', ('nvimos: merge %s into %s'):format(head, base), 'refs/heads/' .. base, new, old })
   if not moved then
@@ -168,11 +165,16 @@ local function move_base(base, new, old, head)
   end
 end
 
--- Refuse before base moves when the folder has uncommitted or unsaved changes in the files the merge
--- changes (it is on base and moves with it). Other files are not looked at.
-local function check_folder(paths, path)
+local function is_here(base)
+  return vim.trim(repo.git({ 'branch', '--show-current' })) == base
+end
+
+-- Of the files a merge changes (`paths`, relative to the root): the ones with uncommitted changes to
+-- tracked files, and the loaded buffers with unsaved changes on them ({ path, buf }).
+local function overlap(paths)
+  local out = { files = {}, unsaved = {} }
   if #paths == 0 then
-    return
+    return out
   end
   local wanted = {}
   for _, p in ipairs(paths) do
@@ -181,16 +183,184 @@ local function check_folder(paths, path)
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     local name = vim.fs.normalize(vim.api.nvim_buf_get_name(buf)):lower()
     if vim.bo[buf].modified and wanted[name] then
-      error('nvimos: unsaved changes in ' .. wanted[name] .. '; save or drop them first (the merge commit is kept in ' .. path .. ')', 0)
+      table.insert(out.unsaved, { path = wanted[name], buf = buf })
     end
   end
-  local dirty = vim.trim(repo.git({ 'status', '--porcelain', '--untracked-files=no', '--', unpack(paths) }))
-  if dirty ~= '' then
-    error('nvimos: uncommitted changes in ' .. table.concat(paths, ', ') .. ' (the merge commit is kept in ' .. path .. ')', 0)
+  local args = { 'status', '--porcelain=v1', '-z', '--untracked-files=no', '--' }
+  vim.list_extend(args, paths)
+  local entries = vim.split(repo.git(args), '\0', { plain = true, trimempty = true })
+  local i = 1
+  while i <= #entries do
+    local e = entries[i]
+    table.insert(out.files, e:sub(4))
+    -- a rename or copy has its old path as the next entry
+    i = i + ((e:sub(1, 1) == 'R' or e:sub(1, 1) == 'C') and 2 or 1)
+  end
+  return out
+end
+
+local function changed(old, new)
+  return lines(repo.git({ 'diff', '--name-only', old, new }))
+end
+
+--- The commit base would move to if `head` were merged into it without a work tree, and base's
+--- commit now: `old`, `new`. A head that already has all of base is a fast-forward (`new` is head);
+--- otherwise `git merge-tree` makes the tree. `commit` true also writes the merge commit
+--- (`commit-tree`), else `new` is just the merged tree. A conflict is an error that names the files.
+function M.tree_merge(base, head, commit)
+  local old = vim.trim(repo.git({ 'rev-parse', '--verify', 'refs/heads/' .. base }))
+  local head_sha = vim.trim(repo.git({ 'rev-parse', '--verify', head }))
+  if vim.trim(repo.git({ 'merge-base', old, head_sha })) == old then
+    return old, head_sha
+  end
+  local r = vim.system({ 'git', '-c', 'core.quotepath=false', 'merge-tree', '--write-tree', '--name-only', base, head },
+    { cwd = repo.root(), text = true }):wait()
+  if r.code ~= 0 and r.code ~= 1 then
+    error('nvimos: git merge-tree: ' .. vim.trim(r.stderr ~= '' and r.stderr or r.stdout), 0)
+  end
+  local out = lines(r.stdout)
+  if r.code == 1 then
+    local files = {}
+    for i = 2, #out do
+      if out[i] == '' then
+        break
+      end
+      table.insert(files, out[i])
+    end
+    error('nvimos: merge conflict in ' .. table.concat(files, ', ') .. ' (nothing changed)', 0)
+  end
+  if not commit then
+    return old, vim.trim(out[1])
+  end
+  return old, vim.trim(repo.git({
+    'commit-tree', vim.trim(out[1]), '-p', old, '-p', head_sha,
+    '-m', ("Merge branch '%s' into %s"):format(head, base),
+  }))
+end
+
+--- What finishing the merge of `head` into `base` would run into in the main checkout, read only:
+--- { here, files, unsaved }. `here` is whether base is checked out here (only then does the folder
+--- move); `files` the files the merge changes that have uncommitted changes; `unsaved` the buffers
+--- with unsaved changes on such files, { path, buf }. With `path` the merge is the one in that merge
+--- worktree, else the one without a work tree. Ops asks before Merge or Finish, to show the choices.
+function M.check(base, head, path)
+  if path == vim.NIL then
+    path = nil
+  end
+  if not is_here(base) then
+    return { here = false, files = {}, unsaved = {} }
+  end
+  local paths
+  if path then
+    local in_progress = pcall(repo.git, { 'rev-parse', '-q', '--verify', 'MERGE_HEAD' }, { cwd = path })
+    paths = in_progress and lines(repo.git({ 'diff', '--cached', '--name-only', 'HEAD' }, { cwd = path }))
+      or lines(repo.git({ 'diff', '--name-only', 'HEAD^1', 'HEAD' }, { cwd = path }))
+  else
+    local old, new = M.tree_merge(base, head, false)
+    paths = changed(old, new)
+  end
+  local o = overlap(paths)
+  return { here = true, files = o.files, unsaved = o.unsaved }
+end
+
+local HOWS = { refuse = true, stash = true, discard = true, behind = true }
+
+-- Put back the committed text of `files` as of `old`: a file `old` lacks is removed.
+local function discard(files, old)
+  for _, f in ipairs(files) do
+    if pcall(repo.git, { 'cat-file', '-e', old .. ':' .. f }) then
+      repo.git({ 'restore', '--source=' .. old, '--staged', '--worktree', '--', f })
+    else
+      repo.git({ 'rm', '-q', '-f', '--', f })
+    end
   end
 end
 
-function M.finish(base, head, path)
+-- Reload the loaded buffers on `paths` from disk.
+local function reload(paths)
+  for _, p in ipairs(paths) do
+    local buf = vim.fn.bufnr(vim.fs.joinpath(repo.root(), p))
+    if buf > 0 and vim.api.nvim_buf_is_loaded(buf) then
+      vim.cmd.checktime(buf)
+    end
+  end
+end
+
+--- Move `base` (checked out here) from `old` to `commit` and bring the folder forward with it
+--- (`read-tree -m -u`): only the files the merge changes are written, then their buffers reload.
+--- A buffer with unsaved changes on such a file always refuses, naming the path and the buffer number.
+--- Uncommitted changes in such files follow `how`:
+--- - 'refuse' (or nil): nothing moves, the error names the files
+--- - 'stash': they go into a stash (`ops: merge <head>`), the folder moves, the stash is applied on
+---   top and dropped; when it does not apply cleanly the files get markers and the stash is kept
+--- - 'discard': they are thrown away, then the folder moves
+--- - 'behind': base moves, the folder stays where it was
+--- `kept` names the merge worktree the commit waits in, for the refusals. Returns { commit, stash,
+--- behind }: stash is nil, 'dropped' or 'kept'.
+function M.forward(base, head, old, commit, how, kept)
+  if how == nil or how == vim.NIL then
+    how = 'refuse'
+  end
+  if not HOWS[how] then
+    error('nvimos: unknown choice for the changed files: ' .. tostring(how), 0)
+  end
+  local where = kept and (' (the merge commit is kept in ' .. kept .. ')') or ''
+  local paths = changed(old, commit)
+  local o = overlap(paths)
+  if #o.unsaved > 0 then
+    local u = o.unsaved[1]
+    error(('nvimos: %s (buffer %d) has unsaved changes, and the merge changes it; save or drop them first%s')
+      :format(u.path, u.buf, where), 0)
+  end
+  local result = { commit = commit, behind = false }
+  if #o.files > 0 and how == 'refuse' then
+    error('nvimos: uncommitted changes in ' .. table.concat(o.files, ', ') .. where, 0)
+  end
+  if #o.files > 0 and how == 'behind' then
+    move_base(base, commit, old, head)
+    result.behind = true
+    return result
+  end
+  if #o.files > 0 and how == 'discard' then
+    move_base(base, commit, old, head)
+    discard(o.files, old)
+  elseif #o.files > 0 and how == 'stash' then
+    local args = { 'stash', 'push', '-q', '-m', 'ops: merge ' .. head, '--' }
+    vim.list_extend(args, o.files)
+    repo.git(args)
+    local ok, err = pcall(move_base, base, commit, old, head)
+    if not ok then
+      pcall(repo.git, { 'stash', 'pop', '-q', '--index' })
+      error(err, 0)
+    end
+  else
+    move_base(base, commit, old, head)
+  end
+  repo.git({ 'read-tree', '-m', '-u', old, commit })
+  if how == 'stash' and #o.files > 0 then
+    -- --index refuses a stash that conflicts; without it the files get markers and the stash stays
+    if pcall(repo.git, { 'stash', 'apply', '-q', '--index' }) then
+      repo.git({ 'stash', 'drop', '-q' })
+      result.stash = 'dropped'
+    else
+      pcall(repo.git, { 'stash', 'apply', '-q' })
+      result.stash = 'kept'
+    end
+  end
+  reload(paths)
+  return result
+end
+
+--- Complete the merge in the worktree: verify (no unmerged path, no marker in a staged file), commit,
+--- then move `base` to the merge commit with update-ref, guarded by the commit the merge started
+--- from. With base checked out here, the folder is brought forward (M.forward, `how` says what
+--- happens to uncommitted changes in the merged files). The worktree is removed afterwards; a
+--- refusal keeps it, and a retry reuses the merge commit. Returns the merge commit's sha when `how`
+--- is not given, else M.forward's { commit, stash, behind }.
+function M.finish(base, head, path, how)
+  if how == vim.NIL then
+    how = nil
+  end
   local left = M.unmerged(path)
   if #left > 0 then
     error('nvimos: still unresolved: ' .. table.concat(left, ', '), 0)
@@ -213,19 +383,17 @@ function M.finish(base, head, path)
     old = vim.trim(repo.git({ 'rev-parse', 'HEAD^1' }, { cwd = path }))
   end
   local commit = vim.trim(repo.git({ 'rev-parse', 'HEAD' }, { cwd = path }))
-  -- base checked out here: its folder moves with it. The files the merge changes must not hold
-  -- uncommitted or unsaved changes; everything else in the folder stays as it is.
-  local here = vim.trim(repo.git({ 'branch', '--show-current' })) == base
-  local changed = lines(repo.git({ 'diff', '--name-only', old, commit }))
-  if here then
-    check_folder(changed, path)
-  end
-  move_base(base, commit, old, head)
-  if here then
-    repo.git({ 'read-tree', '-m', '-u', old, commit })
+  local result = { commit = commit, behind = false }
+  if is_here(base) then
+    result = M.forward(base, head, old, commit, how, path)
+  else
+    move_base(base, commit, old, head)
   end
   remove_worktree(path)
-  return commit
+  if how == nil then
+    return commit
+  end
+  return result
 end
 
 --- Throw the merge away: `merge --abort` and remove the worktree.

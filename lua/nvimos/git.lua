@@ -329,44 +329,30 @@ local function clean_merge(base, head)
   if where and vim.fs.normalize(where) ~= vim.fs.normalize(root) then
     error(('nvimos: %s is checked out in %s; merge it there or detach that worktree'):format(base, where), 0)
   end
-  local old = vim.trim(repo.git({ 'rev-parse', '--verify', 'refs/heads/' .. base }))
-  local head_sha = vim.trim(repo.git({ 'rev-parse', '--verify', 'refs/heads/' .. head }))
   -- head already has all of base (it was rebased onto it): base moves forward, with no merge commit,
-  -- so the history stays one straight line
-  if vim.trim(repo.git({ 'merge-base', old, head_sha })) == old then
-    move_base(base, head_sha, old, head)
-    return head_sha
-  end
-  -- merge-tree exits 0 when clean, 1 with conflicts (its output then starts with the tree and lists the files)
-  local r = vim.system({ 'git', '-c', 'core.quotepath=false', 'merge-tree', '--write-tree', '--name-only', base, head },
-    { cwd = root, text = true }):wait()
-  if r.code ~= 0 and r.code ~= 1 then
-    error('nvimos: git merge-tree: ' .. vim.trim(r.stderr ~= '' and r.stderr or r.stdout), 0)
-  end
-  local out = lines(r.stdout)
-  if r.code == 1 then
-    local files = {}
-    for i = 2, #out do
-      if out[i] == '' then
-        break
-      end
-      table.insert(files, out[i])
-    end
-    error('nvimos: merge conflict in ' .. table.concat(files, ', ') .. ' (nothing changed)', 0)
-  end
-  local commit = vim.trim(repo.git({
-    'commit-tree', vim.trim(out[1]), '-p', old, '-p', head_sha,
-    '-m', ("Merge branch '%s' into %s"):format(head, base),
-  }))
+  -- so the history stays one straight line; otherwise merge-tree and commit-tree make the merge
+  local old, commit = require('nvimos.merge').tree_merge(base, head, true)
   move_base(base, commit, old, head)
   return commit
 end
 
+-- Whether the main checkout is clean: no unsaved buffer under the root, no uncommitted change to a
+-- tracked file. Then a merge onto the checked-out base runs as a plain `git merge`.
+local function is_clean()
+  return (pcall(require_clean, 'merging'))
+end
+
 --- Merge `head` into the local branch `base` with a merge commit (`--no-ff`). When `base` is not the
---- branch checked out here, the merge is made without a work tree (see clean_merge). Local only:
---- nothing is pushed. A conflict on the checked-out path is undone (`merge --abort`) and reported with
---- the files; returns the new base's sha.
-function M.merge(base, head)
+--- branch checked out here, the merge is made without a work tree (see clean_merge). When it is and
+--- the checkout is clean, it is a plain `git merge`; a conflict there is undone (`merge --abort`) and
+--- reported with the files. When it is and the checkout has changes, the merge is made without a work
+--- tree too and the folder is brought forward (nvimos.merge.forward; `how` says what happens to
+--- uncommitted changes in the files the merge changes: refuse, stash, discard, behind). Local only:
+--- nothing is pushed. Returns the new base's sha when `how` is not given, else { commit, stash, behind }.
+function M.merge(base, head, how)
+  if how == vim.NIL then
+    how = nil
+  end
   if base == head then
     error('nvimos: base and head are the same', 0)
   end
@@ -378,10 +364,18 @@ function M.merge(base, head)
     error(('nvimos: %s has nothing that %s lacks'):format(head, base), 0)
   end
   local current = vim.trim(repo.git({ 'branch', '--show-current' }))
-  if current ~= base then
-    return clean_merge(base, head)
+  local function result(commit)
+    return how and { commit = commit, behind = false } or commit
   end
-  require_clean('merging')
+  if current ~= base then
+    return result(clean_merge(base, head))
+  end
+  if not is_clean() then
+    local mg = require('nvimos.merge')
+    local old, commit = mg.tree_merge(base, head, true)
+    local r = mg.forward(base, head, old, commit, how)
+    return how and r or r.commit
+  end
   local merged, err = pcall(repo.git, { 'merge', '--no-ff', '-m', ("Merge branch '%s' into %s"):format(head, base), head })
   if not merged then
     local files = vim.trim(repo.git({ 'diff', '--name-only', '--diff-filter=U' }))
@@ -393,7 +387,7 @@ function M.merge(base, head)
     error(err, 0)
   end
   reload()
-  return vim.trim(repo.git({ 'rev-parse', 'HEAD' }))
+  return result(vim.trim(repo.git({ 'rev-parse', 'HEAD' })))
 end
 
 --- Rebase the local branch `head` onto `base`, checking `head` out first when it is not the current

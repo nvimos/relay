@@ -191,7 +191,7 @@ return {
     end,
   },
   {
-    'git write: merge refuses a dirty tree, a non-branch base and the same branch twice',
+    'git write: merge refuses a non-branch base and the same branch twice; a dirty tree merges beside it',
     function()
       local d = h.repo()
       h.git(d, 'checkout', '-q', '-b', 'feature')
@@ -205,8 +205,12 @@ return {
       end
       h.ok((merge('main', 'main') or ''):find('the same'), 'same')
       h.ok((merge('HEAD~1', 'feature') or ''):find('local branch'), 'not a branch')
+      -- an edit the merge does not touch: merged without a work tree, the folder brought forward
       h.write(d .. '/a.txt', { 'dirty' })
-      h.ok((merge('main', 'feature') or ''):find('commit or discard'), 'dirty')
+      h.eq(nil, merge('main', 'feature'), 'dirty elsewhere merges')
+      h.eq({ 'feature' }, vim.fn.readfile(d .. '/b.txt'))
+      h.eq({ 'dirty' }, vim.fn.readfile(d .. '/a.txt'))
+      h.eq('M a.txt', vim.trim(h.git(d, 'status', '--porcelain')))
     end,
   },
   {
