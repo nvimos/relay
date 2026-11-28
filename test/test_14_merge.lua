@@ -310,6 +310,40 @@ return {
     end,
   },
   {
+    'merge: rebase puts head on the moved base beside the checkout, then the merge is a fast-forward',
+    function()
+      local d = editing(nil) -- on main, a.txt edited
+      h.git(d, 'stash', '-q')
+      h.write(d .. '/d.txt', { 'agent fix' })
+      h.git(d, 'add', 'd.txt')
+      h.git(d, 'commit', '-q', '-m', 'agent fix on main')
+      h.git(d, 'stash', 'pop', '-q')
+      local n = h.nvim({ cwd = d })
+      local new = M(n, 'rebase', 'main', 'feature')
+      h.keep(n:lua("return require('nvimos.merge').path_for('feature')") .. '.rebase')
+      h.eq(new, sha(d, 'feature'))
+      h.eq(sha(d, 'main'), sha(d, 'feature~1'))
+      h.eq('main', vim.trim(h.git(d, 'branch', '--show-current')))
+      h.eq({ 'my a' }, vim.fn.readfile(d .. '/a.txt'))
+      h.eq('up-to-date', M(n, 'rebase', 'main', 'feature'))
+      h.eq(new, git_merge(n, 'refuse').commit)
+      h.eq({ 'new' }, vim.fn.readfile(d .. '/c.txt'))
+    end,
+  },
+  {
+    'merge: a rebase with a conflict is undone and names the files',
+    function()
+      local d = conflicting()
+      local n = h.nvim({ cwd = d })
+      local before = sha(d, 'feature')
+      local ok, err = pcall(n.lua, n, "return require('nvimos.merge').rebase(...)", 'main', 'feature')
+      h.keep(n:lua("return require('nvimos.merge').path_for('feature')") .. '.rebase')
+      h.ok(not ok and tostring(err):find('rebase conflict in b.txt'), tostring(err))
+      h.eq(before, sha(d, 'feature'))
+      h.ok(not h.git(d, 'worktree', 'list'):find('rebase'), 'worktree removed')
+    end,
+  },
+  {
     'merge: abort throws the worktree away and leaves base alone',
     function()
       local d = conflicting()

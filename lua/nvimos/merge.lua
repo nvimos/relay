@@ -396,6 +396,48 @@ function M.finish(base, head, path, how)
   return result
 end
 
+--- Rebase `head` onto `base` for a merge whose base moved meanwhile (TASK-143), without touching the
+--- main checkout: in a worktree of its own (merge.<repo>.<branch>.rebase), detached at head, then
+--- head moves with update-ref guarded by its old commit. A head checked out in the main checkout
+--- is rebased there (git.rebase, which wants it clean); one checked out in another worktree refuses.
+--- A conflict is undone and names the files. Returns the new head's sha, or 'up-to-date'.
+function M.rebase(base, head)
+  local current = vim.trim(repo.git({ 'branch', '--show-current' }))
+  if current == head then
+    return require('nvimos.git').rebase(base, head)
+  end
+  for _, line in ipairs(lines(repo.git({ 'worktree', 'list', '--porcelain' }))) do
+    if line == 'branch refs/heads/' .. head then
+      error(('nvimos: %s is checked out in another worktree; rebase it there'):format(head), 0)
+    end
+  end
+  local old = vim.trim(repo.git({ 'rev-parse', '--verify', 'refs/heads/' .. head }))
+  if vim.trim(repo.git({ 'rev-list', '--count', old .. '..' .. base })) == '0' then
+    return 'up-to-date'
+  end
+  local path = M.path_for(head) .. '.rebase'
+  vim.fn.mkdir(vim.fs.dirname(path), 'p')
+  remove_worktree(path)
+  repo.git({ 'worktree', 'add', '--detach', path, old })
+  local r = vim.system({ 'git', 'rebase', base }, { cwd = path, text = true }):wait()
+  if r.code ~= 0 then
+    local files = M.unmerged(path)
+    pcall(repo.git, { 'rebase', '--abort' }, { cwd = path })
+    remove_worktree(path)
+    if #files > 0 then
+      error('nvimos: rebase conflict in ' .. table.concat(files, ', ') .. ' (rebase undone)', 0)
+    end
+    error('nvimos: git rebase: ' .. vim.trim(r.stderr ~= '' and r.stderr or r.stdout), 0)
+  end
+  local new = vim.trim(repo.git({ 'rev-parse', 'HEAD' }, { cwd = path }))
+  remove_worktree(path)
+  local moved = pcall(repo.git, { 'update-ref', '-m', ('nvimos: rebase %s onto %s'):format(head, base), 'refs/heads/' .. head, new, old })
+  if not moved then
+    error(('nvimos: %s moved during the rebase; nothing was saved'):format(head), 0)
+  end
+  return new
+end
+
 --- Throw the merge away: `merge --abort` and remove the worktree.
 function M.abort(path)
   pcall(repo.git, { 'merge', '--abort' }, { cwd = path })
