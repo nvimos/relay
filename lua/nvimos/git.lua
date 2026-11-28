@@ -73,6 +73,63 @@ function M.log(base, head, max)
   return list
 end
 
+local REC = '\30' -- record separator, %x1e: a commit message may hold newlines, never this
+local EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+
+--- The History graph: the commits of the local branches and of origin's main / master (when
+--- there), newest first in topological order, at most limit (500):
+--- { { sha, parents = { sha... }, author, date, subject, refs = { 'main', 'origin/main', 'tag: v1' } } }.
+function M.graph(limit)
+  local fmt = table.concat({ '%H', '%P', '%an', '%at', '%s', '%D' }, '%x1f') .. '%x1e'
+  local args = {
+    'log', '--topo-order', '-n', tostring(limit or 500), '--format=' .. fmt,
+    '--decorate-refs=refs/heads', '--decorate-refs=refs/remotes/origin', '--decorate-refs=refs/tags',
+    '--branches',
+  }
+  for _, name in ipairs({ 'main', 'master' }) do
+    local ref = 'refs/remotes/origin/' .. name
+    if vim.trim(repo.git({ 'rev-parse', '--verify', '-q', ref }, { ok_codes = { 0, 1 } })) ~= '' then
+      args[#args + 1] = ref
+    end
+  end
+  args[#args + 1] = '--'
+  local list = {}
+  for _, rec in ipairs(vim.split(repo.git(args), REC, { plain = true })) do
+    local f = vim.split(vim.trim(rec), SEP, { plain = true })
+    if #f >= 6 then
+      list[#list + 1] = {
+        sha = f[1],
+        parents = vim.split(f[2], ' ', { plain = true, trimempty = true }),
+        author = f[3],
+        date = tonumber(f[4]),
+        subject = f[5],
+        refs = vim.split(f[6], ', ', { plain = true, trimempty = true }),
+      }
+    end
+  end
+  return list
+end
+
+--- One commit for the History detail: { sha, parents, author, email, date, committer,
+--- committer_date, message, files }, files from diffparse against the first parent (what a merge
+--- brought in), or against the empty tree for a root commit.
+function M.commit_info(sha)
+  local fmt = table.concat({ '%H', '%P', '%an', '%ae', '%at', '%cn', '%ct', '%B' }, '%x1f')
+  local f = vim.split(repo.git({ 'show', '-s', '--format=' .. fmt, sha, '--' }), SEP, { plain = true })
+  local parents = vim.split(f[2] or '', ' ', { plain = true, trimempty = true })
+  return {
+    sha = f[1],
+    parents = parents,
+    author = f[3],
+    email = f[4],
+    date = tonumber(f[5]),
+    committer = f[6],
+    committer_date = tonumber(f[7]),
+    message = vim.trim(f[8] or ''),
+    files = diffparse.parse(repo.git(diff_args({ parents[1] or EMPTY_TREE, f[1], '--' }))),
+  }
+end
+
 --- What head changed since it left base (base...head), like a pull request.
 --- { base, head, merge_base, files } with files from diffparse.
 function M.diff(base, head)

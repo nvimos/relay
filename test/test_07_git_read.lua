@@ -75,6 +75,26 @@ return {
     end,
   },
   {
+    'git read: graph lists the branches commits with parents and refs; commit_info a commit',
+    function()
+      local d = pr_repo()
+      local n = h.nvim({ cwd = d })
+      local r = n:lua("return require('nvimos.git').graph(...)", 50)
+      h.eq('add c | drop b', r[1].subject)
+      h.eq({ 'feature' }, r[1].refs)
+      h.eq(1, #r[1].parents)
+      h.eq(r[2].sha, r[1].parents[1])
+      local root = r[#r]
+      h.eq(0, #root.parents)
+      local c = n:lua("return require('nvimos.git').commit_info(...)", r[1].sha)
+      h.eq('add c | drop b', c.message)
+      h.eq(r[2].sha, c.parents[1])
+      h.eq({ 'b.txt', 'c.txt' }, { c.files[1].path, c.files[2].path })
+      local first = n:lua("return require('nvimos.git').commit_info(...)", root.sha)
+      h.ok(#first.files >= 1, vim.inspect(first.files))
+    end,
+  },
+  {
     'git read: diff detects renames',
     function()
       local d = h.repo()
