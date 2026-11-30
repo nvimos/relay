@@ -21,8 +21,12 @@ Then let the GUI connect, either at startup or later:
 ```
 nvim --listen 127.0.0.1:6666
 :NvimosServe                 " in a running Neovim; or :NvimosServe 127.0.0.1:7777
+:NvimosServe! 0.0.0.0:6666   " non-loopback only with ! (open to the network, unencrypted)
 :NvimosServeStop             " stop listening again (clients already connected stay)
 ```
+
+A non-loopback bind is refused without `!`. Prefer SSH port forwarding to a loopback Neovim; a
+token on `nvimos.attach` does not protect `nvim_exec_lua`.
 
 `:NvimosStatus` shows attached clients, active domains and sequence numbers.
 

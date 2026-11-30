@@ -199,14 +199,33 @@ end
 
 M.DEFAULT_ADDRESS = '127.0.0.1:6666'
 
+--- True when `addr` (host:port, [host]:port, or host) is loopback.
+function M.is_loopback(addr)
+  if type(addr) ~= 'string' or addr == '' then
+    return false
+  end
+  local host = addr:match('^%[(.-)%]:%d+$') or addr:match('^%[(.-)%]$') or addr:match('^(.-):%d+$') or addr
+  host = host:lower()
+  return host == '127.0.0.1' or host == '::1' or host == 'localhost'
+end
+
 --- Listen for clients on `addr` (default 127.0.0.1:6666) in a running Neovim. Returns the address.
-function M.serve(addr)
+--- A non-loopback address needs `bang` (or `:NvimosServe!`): the port is then open to the network
+--- and unencrypted.
+function M.serve(addr, bang)
   addr = addr or M.DEFAULT_ADDRESS
+  if not M.is_loopback(addr) and not bang then
+    error('nvimos: ' .. addr .. ' is open to the network, unencrypted; use :NvimosServe! to allow', 0)
+  end
   if not vim.tbl_contains(vim.fn.serverlist(), addr) then
     vim.fn.serverstart(addr)
   end
   M.served = addr
-  vim.notify('nvimos: listening on ' .. addr)
+  if M.is_loopback(addr) then
+    vim.notify('nvimos: listening on ' .. addr)
+  else
+    vim.notify('nvimos: listening on ' .. addr .. ' (open to the network, unencrypted)', vim.log.levels.WARN)
+  end
   return addr
 end
 

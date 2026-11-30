@@ -80,4 +80,30 @@ return {
       h.eq({ tracking = '~/plan', project = 'x' }, got)
     end,
   },
+  {
+    'tracking: path keeps a file under the planning root',
+    function()
+      local d = h.repo()
+      h.write(d .. '/backlog/tasks/a.md', { 'x' })
+      local n = h.nvim({ cwd = d })
+      local full = L(n, 'nvimos.tracking', 'path', 'backlog/tasks/a.md')
+      h.eq((d .. '/backlog/tasks/a.md'):lower(), full:lower())
+      h.eq(d:lower(), L(n, 'nvimos.tracking', 'path', '.'):lower())
+    end,
+  },
+  {
+    'tracking: path rejects a path that leaves the planning root',
+    function()
+      local d = h.repo()
+      local n = h.nvim({ cwd = d })
+      local ok, err = pcall(L, n, 'nvimos.tracking', 'path', '../outside.txt')
+      h.ok(not ok and tostring(err):find('leaves the planning root'), tostring(err))
+      ok, err = pcall(L, n, 'nvimos.tracking', 'path', 'backlog/../../outside.txt')
+      h.ok(not ok and tostring(err):find('leaves the planning root'), tostring(err))
+      local outside = h.tmpdir() .. '/secret.txt'
+      h.write(outside, { 'no' })
+      ok, err = pcall(L, n, 'nvimos.tracking', 'path', outside)
+      h.ok(not ok and tostring(err):find('leaves the planning root'), tostring(err))
+    end,
+  },
 }

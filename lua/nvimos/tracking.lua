@@ -64,9 +64,22 @@ function M.root()
   return M.info().root
 end
 
---- Absolute, normalized path for a path relative to the planning folder (or already absolute).
+--- Absolute, normalized path under the planning folder. Relative or absolute; errors when the
+--- resolved path leaves the planning root (same containment rule as resolveInside).
 function M.path(p)
-  return resolve(M.root(), p)
+  local root = M.root()
+  local full = resolve(root, p)
+  -- Prefer the real path when the target exists, so a junction or symlink cannot leave the root.
+  local real_root = vim.uv.fs_realpath(root) or root
+  local real_full = vim.uv.fs_realpath(full) or full
+  real_root = vim.fs.normalize(real_root)
+  real_full = vim.fs.normalize(real_full)
+  local prefix = real_root:lower() .. '/'
+  local low = real_full:lower()
+  if low ~= real_root:lower() and low:sub(1, #prefix) ~= prefix then
+    error('nvimos: path leaves the planning root: ' .. tostring(p), 0)
+  end
+  return full
 end
 
 return M
