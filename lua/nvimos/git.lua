@@ -61,19 +61,58 @@ function M.merged(base)
   return list
 end
 
---- Commits in base..head, newest first: { { sha, short, author, date, subject } }.
+local REC = '\30' -- record separator, %x1e: a commit message may hold newlines, never this
+
+--- Commits in base..head, newest first: { { sha, short, author, date, subject, message } },
+--- message in full, the subject included.
 function M.log(base, head, max)
-  local fmt = table.concat({ '%H', '%h', '%an', '%at', '%s' }, '%x1f')
+  local fmt = table.concat({ '%H', '%h', '%an', '%at', '%s', '%B' }, '%x1f') .. '%x1e'
   local out = repo.git({ 'log', '--format=' .. fmt, '-n', tostring(max or 500), base .. '..' .. head, '--' })
   local list = {}
-  for _, l in ipairs(lines(out)) do
-    local f = vim.split(l, SEP, { plain = true })
-    list[#list + 1] = { sha = f[1], short = f[2], author = f[3], date = tonumber(f[4]), subject = f[5] or '' }
+  for _, rec in ipairs(vim.split(out, REC, { plain = true })) do
+    local f = vim.split(vim.trim(rec), SEP, { plain = true })
+    if #f >= 6 then
+      list[#list + 1] = {
+        sha = f[1],
+        short = f[2],
+        author = f[3],
+        date = tonumber(f[4]),
+        subject = f[5],
+        message = vim.trim(f[6]),
+      }
+    end
   end
   return list
 end
 
-local REC = '\30' -- record separator, %x1e: a commit message may hold newlines, never this
+--- The commits the local branches have and base has not, with their full messages (Ops reads the
+--- task and proposal marks from them), in topological order, at most limit (5000):
+--- { { sha, parents = { sha... }, branches = { 'PR-a' }, message } }, branches: those whose tip it is.
+function M.branch_messages(base, limit)
+  local fmt = table.concat({ '%H', '%P', '%D', '%B' }, '%x1f') .. '%x1e'
+  local out = repo.git({
+    'log', '--no-color', '--topo-order', '-n', tostring(limit or 5000), '--format=' .. fmt,
+    '--decorate=full', '--decorate-refs=refs/heads', '--branches', '^' .. base, '--',
+  })
+  local list = {}
+  for _, rec in ipairs(vim.split(out, REC, { plain = true })) do
+    local f = vim.split(vim.trim(rec), SEP, { plain = true })
+    if #f >= 4 then
+      local branches = {}
+      for _, ref in ipairs(vim.split(f[3], ', ', { plain = true, trimempty = true })) do
+        branches[#branches + 1] = ref:gsub('^HEAD %-> ', ''):match('^refs/heads/(.+)$')
+      end
+      list[#list + 1] = {
+        sha = f[1],
+        parents = vim.split(f[2], ' ', { plain = true, trimempty = true }),
+        branches = branches,
+        message = vim.trim(f[4]),
+      }
+    end
+  end
+  return list
+end
+
 local EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 
 --- The History graph: the commits of the local branches and of origin's main / master (when

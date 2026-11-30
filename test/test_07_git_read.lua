@@ -52,6 +52,27 @@ return {
     end,
   },
   {
+    'git read: log and branch_messages have the full message; branch_messages the tips',
+    function()
+      local d = pr_repo()
+      h.git(d, 'checkout', '-q', '-b', 'top/two', 'feature')
+      h.git(d, 'commit', '-q', '--allow-empty', '-m', 'marked', '-m', '#TASK-17', '-m', 'Task: TASK-17\nProposal: inv')
+      local n = h.nvim({ cwd = d })
+      local text = 'marked\n\n#TASK-17\n\nTask: TASK-17\nProposal: inv'
+      local log = n:lua("return require('nvimos.git').log(...)", 'main', 'top/two')
+      h.eq(3, #log)
+      h.eq({ 'marked', text }, { log[1].subject, log[1].message })
+      h.eq('edit a', log[3].message)
+      local r = n:lua("return require('nvimos.git').branch_messages(...)", 'main')
+      h.eq(3, #r)
+      h.eq({ text, { 'top/two' }, { r[2].sha } }, { r[1].message, r[1].branches, r[1].parents }) -- HEAD is here
+      h.eq({ 'feature' }, r[2].branches)
+      h.eq(0, #r[3].branches)
+      h.eq(1, #n:lua("return require('nvimos.git').branch_messages(...)", 'main', 1))
+      h.eq(0, #n:lua("return require('nvimos.git').branch_messages(...)", 'top/two'))
+    end,
+  },
+  {
     'git read: diff base...head has files, statuses, counts and line numbers',
     function()
       local d = pr_repo()

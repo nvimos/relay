@@ -71,7 +71,8 @@ Run with `vim.system` in the repo root. Read calls return parsed data, not raw t
 | Function                                 | Does                                                |
 |------------------------------------------|-----------------------------------------------------|
 | `git.branches()`                         | local branches, current one, upstream               |
-| `git.log(base, head)`                    | commits in `base..head`                             |
+| `git.log(base, head)`                    | commits in `base..head`, with full messages         |
+| `git.branch_messages(base, limit)`       | messages of the branches' commits not in `base`     |
 | `git.diff(base, head)`                   | files and hunks of `base...head`                    |
 | `git.status()`                           | working tree vs HEAD: staged, unstaged, untracked   |
 | `git.diff_worktree(path, staged)`        | hunks of one file, index or work tree               |
