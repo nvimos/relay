@@ -55,9 +55,10 @@ function M.unmerged(path)
 end
 
 --- Where the merge worktree for `head` lives: %TEMP%\nvimos-ops\merge.<repo>.<branch>, `/` in the
---- branch name becomes `-`.
+--- branch name becomes `-`. Without TEMP (Linux), the system's temp folder: a relative path would
+--- be taken from two different folders by Neovim and git.
 function M.path_for(head)
-  local dir = vim.fs.joinpath(vim.env.TEMP, 'nvimos-ops')
+  local dir = vim.fs.joinpath(vim.env.TEMP or vim.uv.os_tmpdir(), 'nvimos-ops')
   return vim.fs.joinpath(dir, ('merge.%s.%s'):format(vim.fs.basename(repo.root()), (head:gsub('/', '-'))))
 end
 
