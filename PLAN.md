@@ -12,7 +12,7 @@ at the end of this file.
 |------------------|--------------------------------------------------------------------------------|
 | Form             | Lua plugin first; C patch planned in parallel                                  |
 | Loading          | lazy.nvim spec `{ dir = '~/es/nvimos-poc-backend' }` in the user's config      |
-| Connection       | TCP: `nvim --listen 127.0.0.1:6666`, or `:NvimosServe` starts it in a running Neovim (`serverstart`) |
+| Connection       | TCP: `nvim --listen 127.0.0.1:6666`, or `:NvimosServe` (`serverstart`); non-loopback needs `:NvimosServe!` (open to the network, unencrypted); prefer SSH port forwarding |
 | Domains (v1)     | buffers, windows (current buffer, cursor), git, diagnostics                    |
 | Git              | every git command the GUI needs runs inside Neovim, through this plugin        |
 | Git plugin       | gitsigns: its `User GitSignsUpdate` event is a git-changed hint                |

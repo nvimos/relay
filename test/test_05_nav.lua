@@ -72,4 +72,47 @@ return {
       h.eq(nil, n:lua("return require('nvimos').serve_stop(...)", addr))
     end,
   },
+  {
+    'nav: :NvimosServe accepts loopback addresses',
+    function()
+      local n = h.nvim()
+      h.eq(true, n:lua("return require('nvimos').is_loopback(...)", '127.0.0.1:6666'))
+      h.eq(true, n:lua("return require('nvimos').is_loopback(...)", 'localhost:6666'))
+      h.eq(true, n:lua("return require('nvimos').is_loopback(...)", '[::1]:6666'))
+      h.eq(false, n:lua("return require('nvimos').is_loopback(...)", '0.0.0.0:6666'))
+      h.eq(false, n:lua("return require('nvimos').is_loopback(...)", '192.168.1.1:6666'))
+      local port = h.free_port()
+      local addr = '127.0.0.1:' .. port
+      h.eq(addr, n:lua("return require('nvimos').serve(...)", addr))
+      h.ok(vim.tbl_contains(n:request('nvim_call_function', 'serverlist', {}), addr), 'listening')
+      n:lua("return require('nvimos').serve_stop(...)", addr)
+    end,
+  },
+  {
+    'nav: :NvimosServe refuses a non-loopback address without bang',
+    function()
+      local n = h.nvim()
+      local port = h.free_port()
+      local addr = '0.0.0.0:' .. port
+      local ok, err = pcall(n.request, n, 'nvim_command', 'NvimosServe ' .. addr)
+      h.ok(not ok, 'refused')
+      h.ok(tostring(err):find('open to the network, unencrypted'), tostring(err))
+      h.ok(not vim.tbl_contains(n:request('nvim_call_function', 'serverlist', {}), addr), 'not listening')
+      ok, err = pcall(n.lua, n, "return require('nvimos').serve(...)", addr)
+      h.ok(not ok and tostring(err):find('open to the network, unencrypted'), tostring(err))
+    end,
+  },
+  {
+    'nav: :NvimosServe! allows a non-loopback address',
+    function()
+      local n = h.nvim()
+      local port = h.free_port()
+      local addr = '0.0.0.0:' .. port
+      n:request('nvim_command', 'NvimosServe! ' .. addr)
+      h.ok(vim.tbl_contains(n:request('nvim_call_function', 'serverlist', {}), addr), 'listening')
+      h.eq(addr, n:lua("return require('nvimos').serve_stop(...)", addr))
+      h.eq(addr, n:lua("return require('nvimos').serve(...)", addr, true))
+      n:lua("return require('nvimos').serve_stop(...)", addr)
+    end,
+  },
 }
