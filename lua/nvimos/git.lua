@@ -115,11 +115,28 @@ end
 
 local EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 
+--- Which of the commits in list have more than one parent, as a set of hashes; in batches, to stay
+--- below Windows' command length.
+local function merges_among(list)
+  local batch, merges = 400, {}
+  for i = 1, #list, batch do
+    local args = { 'rev-list', '--no-walk=unsorted', '--min-parents=2' }
+    for j = i, math.min(i + batch - 1, #list) do
+      args[#args + 1] = list[j].sha
+    end
+    for _, sha in ipairs(lines(repo.git(args))) do
+      merges[vim.trim(sha)] = true
+    end
+  end
+  return merges
+end
+
 --- The History graph: the commits of the local branches and of origin's main / master (when
 --- there), newest first in topological order, at most limit (500):
 --- { { sha, parents = { sha... }, author, date, cdate, subject, refs = { 'main', 'origin/main', 'tag: v1' } } }.
 --- opts (all optional): skip (pages), since (git's --since, '30.days.ago'), path (only commits
---- that touched it, parents rewritten), revs (these revisions instead of the branches: '^main', 'PR-a').
+--- that touched it, parents rewritten; each also has merge = whether it really is one), revs
+--- (these revisions instead of the branches: '^main', 'PR-a').
 function M.graph(limit, opts)
   opts = opts or {}
   local fmt = table.concat({ '%H', '%P', '%an', '%at', '%s', '%D', '%ct' }, '%x1f') .. '%x1e'
@@ -157,6 +174,12 @@ function M.graph(limit, opts)
         refs = vim.split(f[6], ', ', { plain = true, trimempty = true }),
         cdate = tonumber(f[7]),
       }
+    end
+  end
+  if path ~= '' then
+    local merges = merges_among(list)
+    for _, c in ipairs(list) do
+      c.merge = merges[c.sha] == true
     end
   end
   return list

@@ -138,6 +138,22 @@ return {
     end,
   },
   {
+    'git read: graph of a path says which commits are merges, whatever their rewritten parents',
+    function()
+      local d = pr_repo()
+      h.git(d, 'merge', '-q', '--no-ff', '--no-commit', 'feature')
+      h.write(d .. '/only.txt', { 'changed by the merge itself' })
+      h.git(d, 'add', 'only.txt')
+      h.git(d, 'commit', '-q', '-m', 'not named as one')
+      local n = h.nvim({ cwd = d })
+      local r = n:lua("return require('nvimos.git').graph(...)", 50, { path = 'only.txt' })
+      h.eq({ 1, true }, { #r, r[1].merge })
+      h.ok(#r[1].parents < 2, vim.inspect(r[1].parents)) -- rewritten: counting them misses it
+      local c = n:lua("return require('nvimos.git').graph(...)", 50, { path = 'c.txt' })
+      h.eq(false, c[#c].merge)
+    end,
+  },
+  {
     'git read: diff detects renames',
     function()
       local d = h.repo()
