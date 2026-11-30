@@ -75,6 +75,48 @@ return {
     end,
   },
   {
+    'git read: graph lists the branches commits with parents and refs; commit_info a commit',
+    function()
+      local d = pr_repo()
+      local n = h.nvim({ cwd = d })
+      local r = n:lua("return require('nvimos.git').graph(...)", 50)
+      h.eq('add c | drop b', r[1].subject)
+      h.eq({ 'feature' }, r[1].refs)
+      h.eq(1, #r[1].parents)
+      h.eq(r[2].sha, r[1].parents[1])
+      local root = r[#r]
+      h.eq(0, #root.parents)
+      local c = n:lua("return require('nvimos.git').commit_info(...)", r[1].sha)
+      h.eq('add c | drop b', c.message)
+      h.eq(r[2].sha, c.parents[1])
+      h.eq({ 'b.txt', 'c.txt' }, { c.files[1].path, c.files[2].path })
+      local first = n:lua("return require('nvimos.git').commit_info(...)", root.sha)
+      h.ok(#first.files >= 1, vim.inspect(first.files))
+    end,
+  },
+  {
+    'git read: graph pages, revs and path; commit_info combined on a merge',
+    function()
+      local d = pr_repo()
+      h.git(d, 'merge', '-q', '--no-ff', '-m', 'merge feature', 'feature')
+      local n = h.nvim({ cwd = d })
+      local all = n:lua("return require('nvimos.git').graph(...)", 50)
+      local page = n:lua("return require('nvimos.git').graph(...)", 1, { skip = 1 })
+      h.eq(all[2].sha, page[1].sha)
+      local only = n:lua("return require('nvimos.git').graph(...)", 50, { revs = { '^main~1', 'feature' } })
+      h.eq(2, #only)
+      local c = n:lua("return require('nvimos.git').graph(...)", 50, { path = 'c.txt' })
+      h.eq(1, #c)
+      h.eq('add c | drop b', c[1].subject)
+      h.ok(all[1].cdate > 0, vim.inspect(all[1]))
+      local merge = n:lua("return require('nvimos.git').commit_info(...)", all[1].sha, true)
+      h.eq(true, merge.combined)
+      h.eq('string', type(merge.raw))
+      local plain = n:lua("return require('nvimos.git').commit_info(...)", all[1].sha, false)
+      h.ok(#plain.files >= 2, vim.inspect(plain.files))
+    end,
+  },
+  {
     'git read: diff detects renames',
     function()
       local d = h.repo()
