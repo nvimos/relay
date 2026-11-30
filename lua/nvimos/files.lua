@@ -162,6 +162,140 @@ function M.create(path, lines)
   return true
 end
 
+--- True when a file or a directory is at path (relative to the planning folder).
+function M.path_exists(path)
+  return vim.uv.fs_stat(repo.path(path)) ~= nil
+end
+
+local function read_all(fd, size)
+  if size == 0 then
+    return ''
+  end
+  local parts = {}
+  local off = 0
+  while off < size do
+    local chunk, err = vim.uv.fs_read(fd, size - off, off)
+    if not chunk then
+      return nil, err
+    end
+    if chunk == '' then
+      break
+    end
+    parts[#parts + 1] = chunk
+    off = off + #chunk
+  end
+  return table.concat(parts)
+end
+
+local function write_all(fd, data)
+  local off = 0
+  while off < #data do
+    local n, err = vim.uv.fs_write(fd, data:sub(off + 1), off)
+    if not n or n == 0 then
+      return nil, err or 'short write'
+    end
+    off = off + n
+  end
+  return true
+end
+
+local function bytes_of(data)
+  local out = {}
+  for i = 1, #data do
+    out[i] = data:byte(i)
+  end
+  return out
+end
+
+local function from_bytes(path, bytes)
+  local parts = {}
+  for i, b in ipairs(bytes or {}) do
+    if type(b) ~= 'number' or b < 0 or b > 255 or b ~= math.floor(b) then
+      error('nvimos: bad byte in ' .. path, 0)
+    end
+    parts[i] = string.char(b)
+  end
+  return table.concat(parts)
+end
+
+--- A loaded buffer for this file, or nil. Refuses one with unsaved changes so a restore cannot
+--- throw an edit away.
+local function unmodified_buf(full, path)
+  local buf = loaded_buf(full)
+  if buf and vim.bo[buf].modified then
+    error('nvimos: ' .. path .. ' has unsaved changes in Neovim', 0)
+  end
+  return buf
+end
+
+--- Exact bytes of a file, or nil when it is missing. Not a line split: a CR stays a CR.
+function M.read_bytes(path)
+  local full = repo.path(path)
+  local fd, err, name = vim.uv.fs_open(full, 'r', 438)
+  if not fd then
+    if name == 'ENOENT' then
+      return nil
+    end
+    error('nvimos: cannot read ' .. path .. ': ' .. tostring(err), 0)
+  end
+  local st, serr = vim.uv.fs_fstat(fd)
+  if not st then
+    vim.uv.fs_close(fd)
+    error('nvimos: cannot read ' .. path .. ': ' .. tostring(serr), 0)
+  end
+  local data, rerr = read_all(fd, st.size)
+  vim.uv.fs_close(fd)
+  if not data then
+    error('nvimos: cannot read ' .. path .. ': ' .. tostring(rerr), 0)
+  end
+  return bytes_of(data)
+end
+
+--- Write bytes exactly, creating parent directories. A loaded buffer with no unsaved changes is
+--- reloaded; one with unsaved changes is refused, and nothing is written.
+function M.write_bytes(path, bytes)
+  local full = repo.path(path)
+  local buf = unmodified_buf(full, path)
+  local data = from_bytes(path, bytes)
+  vim.fn.mkdir(vim.fs.dirname(full), 'p')
+  local fd, err = vim.uv.fs_open(full, 'w', 438)
+  if not fd then
+    error('nvimos: cannot write ' .. path .. ': ' .. tostring(err), 0)
+  end
+  local ok, werr = write_all(fd, data)
+  vim.uv.fs_close(fd)
+  if not ok then
+    error('nvimos: cannot write ' .. path .. ': ' .. tostring(werr), 0)
+  end
+  if buf then
+    api.nvim_buf_call(buf, function()
+      vim.cmd('silent edit!')
+    end)
+  end
+  return true
+end
+
+--- Remove a file. Missing is fine. A loaded unmodified buffer is wiped afterwards; unsaved changes
+--- are refused and the file stays.
+function M.delete_file(path)
+  local full = repo.path(path)
+  local buf = unmodified_buf(full, path)
+  local st = vim.uv.fs_stat(full)
+  if st and st.type == 'directory' then
+    error('nvimos: ' .. path .. ' is a folder', 0)
+  end
+  if st then
+    local ok, err = vim.uv.fs_unlink(full)
+    if not ok then
+      error('nvimos: cannot delete ' .. path .. ': ' .. tostring(err), 0)
+    end
+  end
+  if buf then
+    api.nvim_buf_delete(buf, { force = true })
+  end
+  return true
+end
+
 local CLIS = { openspec = true, backlog = true }
 
 --- Run the openspec or backlog CLI in the planning folder: { code, stdout, stderr }. code -1 when the

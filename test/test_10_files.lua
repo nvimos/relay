@@ -132,4 +132,94 @@ return {
       h.ok(ms < 2000, ('took %d ms'):format(ms))
     end,
   },
+  {
+    'files: read_bytes returns exact bytes, including CR, and nil when missing',
+    function()
+      local d = h.repo()
+      local text = 'keep\r\n'
+      local fd = assert(vim.uv.fs_open(d .. '/a.txt', 'w', 438))
+      assert(vim.uv.fs_write(fd, text, 0))
+      vim.uv.fs_close(fd)
+      local n = h.nvim({ cwd = d })
+      local bytes = F(n, 'read_bytes', 'a.txt')
+      local want = {}
+      for i = 1, #text do
+        want[i] = text:byte(i)
+      end
+      h.eq(want, bytes)
+      local missing = F(n, 'read_bytes', 'no-such-file')
+      h.ok(missing == nil or missing == vim.NIL, vim.inspect(missing))
+    end,
+  },
+  {
+    'files: write_bytes writes exact bytes and reloads an unmodified buffer',
+    function()
+      local d = h.repo()
+      local n = h.nvim({ cwd = d })
+      n:request('nvim_command', 'edit a.txt')
+      local text = 'new\r\n'
+      local bytes = {}
+      for i = 1, #text do
+        bytes[i] = text:byte(i)
+      end
+      F(n, 'write_bytes', 'a.txt', bytes)
+      local fd = assert(vim.uv.fs_open(d .. '/a.txt', 'r', 438))
+      local got = assert(vim.uv.fs_read(fd, #text, 0))
+      vim.uv.fs_close(fd)
+      h.eq(text, got)
+      local line = n:lua("return vim.api.nvim_buf_get_lines(0, 0, 1, false)[1]:gsub('\\r', '')")
+      h.eq('new', line)
+      h.eq(false, n:lua('return vim.bo[0].modified'))
+    end,
+  },
+  {
+    'files: write_bytes refuses a buffer with unsaved changes and does not write',
+    function()
+      local d = h.repo()
+      local n = h.nvim({ cwd = d })
+      n:request('nvim_command', 'edit a.txt')
+      n:request('nvim_buf_set_lines', 0, 0, 0, false, { 'unsaved' })
+      local ok, err = pcall(F, n, 'write_bytes', 'a.txt', { string.byte('x') })
+      h.ok(not ok and tostring(err):find('unsaved'), tostring(err))
+      h.eq('one', vim.fn.readfile(d .. '/a.txt')[1])
+    end,
+  },
+  {
+    'files: delete_file removes the file and wipes its buffer; missing is fine',
+    function()
+      local d = h.repo()
+      local n = h.nvim({ cwd = d })
+      n:request('nvim_command', 'edit a.txt')
+      local buf = n:request('nvim_get_current_buf')
+      h.eq(true, F(n, 'delete_file', 'a.txt'))
+      h.eq(nil, vim.uv.fs_stat(d .. '/a.txt'))
+      h.eq(false, n:request('nvim_buf_is_loaded', buf))
+      h.eq(true, F(n, 'delete_file', 'no-such-file'))
+    end,
+  },
+  {
+    'files: path_exists is true for a file or a directory, false when missing',
+    function()
+      local d = h.repo()
+      local n = h.nvim({ cwd = d })
+      h.eq(true, F(n, 'path_exists', 'a.txt'))
+      h.eq(false, F(n, 'path_exists', 'missing.txt'))
+      vim.fn.mkdir(d .. '/openspec/changes/archive/already', 'p')
+      h.eq(true, F(n, 'path_exists', 'openspec/changes/archive/already'))
+    end,
+  },
+  {
+    'files: write_bytes lands in the .nvimos planning folder, not the repo root',
+    function()
+      local plan = h.tmpdir()
+      local code = h.repo()
+      h.write(code .. '/.nvimos', { 'tracking = ' .. plan, 'project = frontend' })
+      local decoy = code .. '/openspec/specs/sidebar/spec.md'
+      h.write(decoy, { 'decoy' })
+      local n = h.nvim({ cwd = code })
+      F(n, 'write_bytes', 'openspec/specs/sidebar/spec.md', { string.byte('p'), string.byte('l'), string.byte('a'), string.byte('n') })
+      h.eq('plan', vim.fn.readfile(plan .. '/openspec/specs/sidebar/spec.md')[1])
+      h.eq('decoy', vim.fn.readfile(decoy)[1])
+    end,
+  },
 }
