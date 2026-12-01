@@ -47,6 +47,11 @@ function M.branches()
   return { current = info and repo.head(info.git_dir) or vim.NIL, branches = list }
 end
 
+--- The tag names, newest first. A tag named like a branch comes as `tags/<name>`.
+function M.tags()
+  return lines(repo.git({ 'for-each-ref', '--sort=-creatordate', '--format=%(refname:short)', 'refs/tags' }))
+end
+
 --- Local branches already merged into base: their names, without base itself and without
 --- branches that point at base's tip (they have nothing of their own yet).
 function M.merged(base)

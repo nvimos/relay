@@ -71,6 +71,7 @@ buffers (`buftype` empty) send them. After `loaded` or `reloaded`, fetch the tex
 | `nvimos.serve(addr)`                        | start listening (`:NvimosServe`)                           |
 | `nvimos.serve_stop(addr)`                   | stop listening (`:NvimosServeStop`); clients stay attached |
 | `nvimos.git.branches()`                     | `{current, branches = {name, sha, upstream, current, date, subject}}` |
+| `nvimos.git.tags()`                         | the tag names, newest first                                |
 | `nvimos.git.log(base, head, max)`           | commits in `base..head`, with their full messages          |
 | `nvimos.git.branch_messages(base, limit)`   | the local branches' commits not in `base`: `{sha, parents, branches, message}` |
 | `nvimos.git.diff(base, head)`               | `{base, head, merge_base, files}` for `base...head`        |
