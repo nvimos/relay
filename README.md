@@ -72,6 +72,9 @@ buffers (`buftype` empty) send them. After `loaded` or `reloaded`, fetch the tex
 | `nvimos.serve_stop(addr)`                   | stop listening (`:NvimosServeStop`); clients stay attached |
 | `nvimos.git.branches()`                     | `{current, branches = {name, sha, upstream, current, date, subject}}` |
 | `nvimos.git.tags()`                         | the tag names, newest first                                |
+| `nvimos.git.remote_branches()`              | `{remotes = {name, url}, branches = {remote, name, sha, date, subject}, upstream, track}` (`track` = git's raw `%(upstream:track)`) |
+| `nvimos.git.fetch_start(remote)` / `fetch_poll(id)` | `git fetch --prune` per remote without blocking Neovim: start returns an id, poll returns `{done}`, then once `{done, failed = {remote = reason}, moved}` |
+| `nvimos.git.fast_forward(branch, how)`      | the branch to its remote upstream, only when a fast-forward; checked out: same guard and `how` as checkout |
 | `nvimos.git.log(base, head, max)`           | commits in `base..head`, with their full messages          |
 | `nvimos.git.branch_messages(base, limit)`   | the local branches' commits not in `base`: `{sha, parents, branches, message}` |
 | `nvimos.git.diff(base, head)`               | `{base, head, merge_base, files}` for `base...head`        |

@@ -52,6 +52,220 @@ function M.tags()
   return lines(repo.git({ 'for-each-ref', '--sort=-creatordate', '--format=%(refname:short)', 'refs/tags' }))
 end
 
+--- The remotes and their branches, and each local branch's upstream:
+--- { remotes = { { name, url } }, branches = { { remote, name, sha, date, subject } },
+---   upstream = { local = 'origin/main' }, track = { local = '[behind 1]' } }.
+--- A branch name is whatever follows refs/remotes/<remote>/ (`mac-run/main` stays whole); each
+--- refs/remotes/<remote>/HEAD is skipped by its full ref name. track is git's raw %(upstream:track).
+function M.remote_branches()
+  local remotes, names = {}, {}
+  local cfg = repo.git({ 'config', '--get-regexp', '^remote\\..*\\.url$' }, { ok_codes = { 0, 1 } })
+  for _, l in ipairs(lines(cfg)) do
+    local name, url = l:match('^remote%.(.+)%.url (.*)$')
+    if name then
+      remotes[#remotes + 1] = { name = name, url = url }
+      names[#names + 1] = name
+    end
+  end
+  table.sort(names, function(a, b)
+    return #a > #b -- the longest remote name first, so `a/b` is not taken for a branch of `a`
+  end)
+  local fmt = table.concat({
+    '%(refname)', '%(objectname:short)', '%(committerdate:unix)', '%(contents:subject)',
+  }, '%1f')
+  local branches = {}
+  for _, l in ipairs(lines(repo.git({ 'for-each-ref', '--format=' .. fmt, 'refs/remotes' }))) do
+    local f = vim.split(l, SEP, { plain = true })
+    local rest = f[1]:match('^refs/remotes/(.+)$')
+    local remote, name
+    for _, r in ipairs(names) do
+      if rest:sub(1, #r + 1) == r .. '/' then
+        remote, name = r, rest:sub(#r + 2)
+        break
+      end
+    end
+    if not remote then
+      remote, name = rest:match('^([^/]+)/(.+)$')
+    end
+    if remote and name ~= 'HEAD' then
+      branches[#branches + 1] = {
+        remote = remote, name = name, sha = f[2], date = tonumber(f[3]), subject = f[4] or '',
+      }
+    end
+  end
+  local upstream, track = vim.empty_dict(), vim.empty_dict()
+  local lfmt = '%(refname:short)%1f%(upstream:short)%1f%(upstream:track)'
+  for _, l in ipairs(lines(repo.git({ 'for-each-ref', '--format=' .. lfmt, 'refs/heads' }))) do
+    local f = vim.split(l, SEP, { plain = true })
+    if (f[2] or '') ~= '' then
+      upstream[f[1]] = f[2]
+      track[f[1]] = f[3] or ''
+    end
+  end
+  return { remotes = remotes, branches = branches, upstream = upstream, track = track }
+end
+
+-- Fetch --------------------------------------------------------------------------------------
+
+--- How long one remote may take, ms. A field so a test can shorten it.
+M.fetch_timeout_ms = 30000
+
+-- Local config keys that make git run a program on fetch; a repository that sets one is not fetched.
+local HOSTILE = '^(core\\.sshcommand|credential\\.(.*\\.)?helper|remote\\..*\\.uploadpack|protocol\\..*\\.allow)$'
+
+-- The first hostile key set by the repository's own config (local or worktree scope), and whether a
+-- global or system core.sshCommand is set (then ours must not replace it).
+local function fetch_preflight()
+  local out = repo.git({ 'config', '--show-scope', '--get-regexp', HOSTILE }, { ok_codes = { 0, 1 } })
+  local bad, user_ssh
+  for _, l in ipairs(lines(out)) do
+    local scope, key = l:match('^(%S+)%s+(%S+)')
+    if scope == 'local' or scope == 'worktree' then
+      bad = bad or key
+    elseif key == 'core.sshcommand' then
+      user_ssh = true
+    end
+  end
+  return bad, user_ssh
+end
+
+local function remote_refs(root)
+  local out = vim.system({ 'git', '--no-optional-locks', 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes' },
+    { cwd = root, text = true }):wait()
+  return out.stdout or ''
+end
+
+local fetches, next_fetch = {}, 0
+
+--- Start `git fetch --prune` of `remote` (nil: every remote) without blocking Neovim, and return
+--- an id for fetch_poll. Each remote runs in its own process, in parallel, killed after
+--- M.fetch_timeout_ms, non-interactive (no prompts; ssh in batch mode unless the user has their own
+--- core.sshCommand), with hooks off (the reference-transaction hook fires on fetch). A repository
+--- whose own config sets core.sshCommand, a credential helper, remote.*.uploadpack or
+--- protocol.*.allow is refused: each remote is then reported as failed, naming the key.
+function M.fetch_start(remote)
+  if remote == vim.NIL then
+    remote = nil
+  end
+  local root = repo.root()
+  local names = {}
+  if remote then
+    names[1] = remote
+  else
+    names = lines(repo.git({ 'remote' }))
+  end
+  next_fetch = next_fetch + 1
+  local job = { failed = vim.empty_dict(), done = false, moved = false, total = #names }
+  fetches[next_fetch] = job
+  local id = next_fetch
+  local function finish()
+    vim.schedule(function()
+      job.moved = job.before ~= remote_refs(root)
+      job.done = true
+    end)
+  end
+  local bad, user_ssh = fetch_preflight()
+  job.before = remote_refs(root)
+  if bad then
+    for _, n in ipairs(names) do
+      job.failed[n] = 'refused: the repository config sets ' .. bad
+    end
+    finish()
+    return id
+  end
+  if #names == 0 then
+    finish()
+    return id
+  end
+  local env = { GIT_TERMINAL_PROMPT = '0', GCM_INTERACTIVE = 'never' }
+  if not user_ssh and (vim.env.GIT_SSH_COMMAND or '') == '' and (vim.env.GIT_SSH or '') == '' then
+    env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes -o ConnectTimeout=10'
+  end
+  local left = #names
+  local nohooks = vim.fs.joinpath(vim.fn.stdpath('cache'), 'nvimos-no-hooks') -- never created
+  for _, n in ipairs(names) do
+    vim.system({
+      'git', '--no-optional-locks', '-c', 'core.hooksPath=' .. nohooks, '-c', 'core.fsmonitor=false',
+      '-c', 'gc.auto=0', '-c', 'color.ui=false', 'fetch', '--prune', '--no-recurse-submodules', '--', n,
+    }, { cwd = root, text = true, env = env, timeout = M.fetch_timeout_ms }, function(r)
+      vim.schedule(function()
+        if r.code ~= 0 then
+          if r.signal ~= 0 or r.code == 124 then
+            job.failed[n] = ('timed out after %d s'):format(M.fetch_timeout_ms / 1000)
+          else
+            local err = vim.trim(r.stderr or '')
+            job.failed[n] = err ~= '' and err or ('git fetch exited with ' .. r.code)
+          end
+        end
+        left = left - 1
+        if left == 0 then
+          finish()
+        end
+      end)
+    end)
+  end
+  return id
+end
+
+--- The state of a fetch_start: { done = false } while it runs, then once { done = true, failed =
+--- { remote = reason }, moved = whether a refs/remotes ref changed }. An unknown id is done with
+--- every remote failed.
+function M.fetch_poll(id)
+  local job = fetches[id]
+  if not job then
+    return { done = true, failed = { ['?'] = 'unknown fetch' }, moved = false, total = 1 }
+  end
+  if not job.done then
+    return { done = false }
+  end
+  fetches[id] = nil
+  return { done = true, failed = job.failed, moved = job.moved, total = job.total }
+end
+
+local reload, require_clean -- defined with the other writes below
+
+--- Bring the local `branch` up to its upstream when that is a fast-forward (git refuses otherwise).
+--- The checked-out branch: `git merge --ff-only @{upstream}` behind the same guard as checkout
+--- (uncommitted changes refuse unless `how` is 'stash' or 'force'). Any other branch moves without
+--- touching the folder: `git fetch . refs/remotes/<remote>/<name>:refs/heads/<branch>`.
+function M.fast_forward(branch, how)
+  if how == vim.NIL then
+    how = nil
+  end
+  local up = vim.trim(repo.git({ 'rev-parse', '--symbolic-full-name', branch .. '@{upstream}' }))
+  if not up:match('^refs/remotes/') then
+    error('nvimos: ' .. branch .. ' has no remote upstream', 0)
+  end
+  if vim.trim(repo.git({ 'branch', '--show-current' })) ~= branch then
+    repo.git({ 'fetch', '--no-write-fetch-head', '.', up .. ':refs/heads/' .. branch })
+    return true
+  end
+  require_clean('fast-forwarding', how ~= nil)
+  if how == 'force' then
+    local ok = pcall(repo.git, { 'merge-base', '--is-ancestor', 'HEAD', up })
+    if not ok then
+      error('nvimos: ' .. branch .. ' cannot be fast-forwarded: it has commits of its own', 0)
+    end
+    repo.git({ 'reset', '-q', '--hard', up })
+  elseif how == 'stash' then
+    repo.git({ 'stash', 'push', '-q', '-m', 'nvimos: before fast-forwarding ' .. branch })
+    local ok, err = pcall(repo.git, { 'merge', '--ff-only', '-q', up })
+    local popped, perr = pcall(repo.git, { 'stash', 'pop', '-q' })
+    reload()
+    if not ok then
+      error(err, 0)
+    end
+    if not popped then
+      error('nvimos: fast-forwarded, but your changes did not apply back (kept in the stash): ' .. perr, 0)
+    end
+    return true
+  else
+    repo.git({ 'merge', '--ff-only', '-q', up })
+  end
+  reload()
+  return true
+end
+
 --- Local branches already merged into base: their names, without base itself and without
 --- branches that point at base's tip (they have nothing of their own yet).
 function M.merged(base)
@@ -151,7 +365,7 @@ function M.graph(limit, opts)
   local path = opts.path or ''
   if path ~= '' then args[#args + 1] = '--parents' end
   vim.list_extend(args, {
-    '--decorate-refs=refs/heads', '--decorate-refs=refs/remotes/origin', '--decorate-refs=refs/tags',
+    '--decorate-refs=refs/heads', '--decorate-refs=refs/remotes', '--decorate-refs=refs/tags',
   })
   if opts.revs and #opts.revs > 0 then
     vim.list_extend(args, opts.revs)
@@ -321,7 +535,7 @@ local function guard(path)
 end
 
 -- Reload buffers whose files changed on disk ('autoread' is on by default).
-local function reload(path)
+function reload(path)
   local buf = path and loaded_buf(path)
   if path and not buf then
     return
@@ -407,7 +621,7 @@ function M.discard_hunk(path, hunk)
 end
 
 --- Refuse to switch branches or merge over unsaved buffers or uncommitted changes to tracked files.
-local function require_clean(what, allow_changes)
+function require_clean(what, allow_changes)
   local root = repo.root():lower()
   for _, buf in ipairs(api.nvim_list_bufs()) do
     local name = vim.fs.normalize(api.nvim_buf_get_name(buf)):lower()
