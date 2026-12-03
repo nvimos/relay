@@ -113,20 +113,32 @@ M.fetch_timeout_ms = 30000
 -- Local config keys that make git run a program on fetch; a repository that sets one is not fetched.
 local HOSTILE = '^(core\\.sshcommand|credential\\.(.*\\.)?helper|remote\\..*\\.uploadpack|protocol\\..*\\.allow)$'
 
--- The first hostile key set by the repository's own config (local or worktree scope), and whether a
--- global or system core.sshCommand is set (then ours must not replace it).
+-- The first hostile key set by the repository's own config (local or worktree scope), and the last
+-- global or system core.sshCommand (the user's own ssh, kept and put in batch mode).
 local function fetch_preflight()
   local out = repo.git({ 'config', '--show-scope', '--get-regexp', HOSTILE }, { ok_codes = { 0, 1 } })
   local bad, user_ssh
   for _, l in ipairs(lines(out)) do
-    local scope, key = l:match('^(%S+)%s+(%S+)')
+    local scope, key, value = l:match('^(%S+)%s+(%S+)%s*(.*)$')
     if scope == 'local' or scope == 'worktree' then
       bad = bad or key
-    elseif key == 'core.sshcommand' then
-      user_ssh = true
+    elseif key == 'core.sshcommand' and vim.trim(value) ~= '' then
+      user_ssh = vim.trim(value)
     end
   end
   return bad, user_ssh
+end
+
+--- The ssh command a fetch runs, in batch mode: GIT_SSH_COMMAND, else the user's core.sshCommand,
+--- else ssh. Nil when only GIT_SSH is set: a program (plink) that may not take ssh's options.
+function M.batch_ssh(user_ssh, env)
+  env = env or vim.env
+  local own = env.GIT_SSH_COMMAND or ''
+  if own == '' and (env.GIT_SSH or '') ~= '' then
+    return nil
+  end
+  local base = own ~= '' and own or user_ssh or 'ssh'
+  return base .. ' -o BatchMode=yes -o ConnectTimeout=10'
 end
 
 local function remote_refs(root)
@@ -139,8 +151,8 @@ local fetches, next_fetch = {}, 0
 
 --- Start `git fetch --prune` of `remote` (nil: every remote) without blocking Neovim, and return
 --- an id for fetch_poll. Each remote runs in its own process, in parallel, killed after
---- M.fetch_timeout_ms, non-interactive (no prompts; ssh in batch mode unless the user has their own
---- core.sshCommand), with hooks off (the reference-transaction hook fires on fetch). A repository
+--- M.fetch_timeout_ms, non-interactive (no prompts; ssh in batch mode, the user's own ssh command
+--- too: M.batch_ssh), with hooks off (the reference-transaction hook fires on fetch). A repository
 --- whose own config sets core.sshCommand, a credential helper, remote.*.uploadpack or
 --- protocol.*.allow is refused: each remote is then reported as failed, naming the key.
 function M.fetch_start(remote)
@@ -177,10 +189,7 @@ function M.fetch_start(remote)
     finish()
     return id
   end
-  local env = { GIT_TERMINAL_PROMPT = '0', GCM_INTERACTIVE = 'never' }
-  if not user_ssh and (vim.env.GIT_SSH_COMMAND or '') == '' and (vim.env.GIT_SSH or '') == '' then
-    env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes -o ConnectTimeout=10'
-  end
+  local env = { GIT_TERMINAL_PROMPT = '0', GCM_INTERACTIVE = 'never', GIT_SSH_COMMAND = M.batch_ssh(user_ssh) }
   local left = #names
   local nohooks = vim.fs.joinpath(vim.fn.stdpath('cache'), 'nvimos-no-hooks') -- never created
   for _, n in ipairs(names) do
