@@ -56,6 +56,17 @@ function M.head(git_dir)
   return ref or line:sub(1, 8)
 end
 
+--- The short sha of a detached HEAD, else nil (a branch is checked out, or HEAD can't be read).
+function M.detached(git_dir)
+  local f = io.open(git_dir .. '/HEAD', 'r')
+  if not f then
+    return nil
+  end
+  local line = vim.trim(f:read('*l') or '')
+  f:close()
+  return line:match('^%x+$') and #line >= 40 and line:sub(1, 8) or nil
+end
+
 --- Run git in the repo root. opts.stdin, opts.ok_codes (default { 0 }). Returns stdout; errors with
 --- stderr otherwise.
 function M.git(args, opts)

@@ -42,6 +42,8 @@ local function snapshot_info()
     git_dir = info.git_dir,
     common_dir = info.common_dir,
     head = repo.head(info.git_dir) or vim.NIL,
+    -- the short sha of a detached HEAD (head is then that sha too, for an older Ops)
+    detached = repo.detached(info.git_dir) or vim.NIL,
   }
 end
 
