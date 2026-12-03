@@ -23,9 +23,9 @@ end
 --- Local branches: { current, branches = { { name, sha, upstream, current, date, subject } } }.
 function M.branches()
   local fmt = table.concat({
-    '%(refname:short)',
+    '%(refname:lstrip=2)',
     '%(objectname:short)',
-    '%(upstream:short)',
+    '%(upstream:lstrip=2)',
     '%(HEAD)',
     '%(committerdate:unix)',
     '%(contents:subject)',
@@ -49,7 +49,7 @@ end
 
 --- The tag names, newest first. A tag named like a branch comes as `tags/<name>`.
 function M.tags()
-  return lines(repo.git({ 'for-each-ref', '--sort=-creatordate', '--format=%(refname:short)', 'refs/tags' }))
+  return lines(repo.git({ 'for-each-ref', '--sort=-creatordate', '--format=%(refname:lstrip=2)', 'refs/tags' }))
 end
 
 --- The remotes and their branches, and each local branch's upstream:
@@ -94,7 +94,7 @@ function M.remote_branches()
     end
   end
   local upstream, track = vim.empty_dict(), vim.empty_dict()
-  local lfmt = '%(refname:short)%1f%(upstream:short)%1f%(upstream:track)'
+  local lfmt = '%(refname:lstrip=2)%1f%(upstream:lstrip=2)%1f%(upstream:track)'
   for _, l in ipairs(lines(repo.git({ 'for-each-ref', '--format=' .. lfmt, 'refs/heads' }))) do
     local f = vim.split(l, SEP, { plain = true })
     if (f[2] or '') ~= '' then
@@ -279,7 +279,7 @@ end
 --- branches that point at base's tip (they have nothing of their own yet).
 function M.merged(base)
   local tip = vim.trim(repo.git({ 'rev-parse', base }))
-  local fmt = '%(refname:short)%1f%(objectname)'
+  local fmt = '%(refname:lstrip=2)%1f%(objectname)'
   local out = repo.git({ 'for-each-ref', '--merged=' .. base, '--format=' .. fmt, 'refs/heads' })
   local list = {}
   for _, l in ipairs(lines(out)) do
