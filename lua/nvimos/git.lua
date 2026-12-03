@@ -637,27 +637,42 @@ end
 --- Switch to a branch. Refuses with uncommitted changes to tracked files or unsaved buffers, unless
 --- `how` says what to do with the changes: 'stash' stashes them first (put back when the checkout
 --- fails), 'force' throws them away. Unsaved buffers always refuse.
-function M.checkout(branch, how)
+local function switch(args, label, how)
   if how == vim.NIL then
     how = nil
   end
   require_clean('switching branches', how ~= nil)
+  local cmd = { 'checkout', '-q' }
+  if how == 'force' then
+    table.insert(cmd, '-f')
+  end
+  vim.list_extend(cmd, args)
   if how == 'stash' then
-    local msg = 'nvimos: before switching to ' .. branch
-    repo.git({ 'stash', 'push', '-q', '-m', msg })
-    local ok, err = pcall(repo.git, { 'checkout', '-q', branch })
+    repo.git({ 'stash', 'push', '-q', '-m', 'nvimos: before switching to ' .. label })
+    local ok, err = pcall(repo.git, cmd)
     if not ok then
       pcall(repo.git, { 'stash', 'pop', '-q' })
       reload()
       error(err, 0)
     end
-  elseif how == 'force' then
-    repo.git({ 'checkout', '-q', '-f', branch })
   else
-    repo.git({ 'checkout', '-q', branch })
+    repo.git(cmd)
   end
   reload()
   return true
+end
+
+function M.checkout(branch, how)
+  return switch({ branch }, branch, how)
+end
+
+--- Make the local branch `name` track the remote-tracking ref `remote_ref` (`origin/x`) and switch
+--- to it, behind the same guard as checkout. Refused when `name` exists.
+function M.checkout_tracking(remote_ref, name, how)
+  if pcall(repo.git, { 'show-ref', '--verify', '-q', 'refs/heads/' .. name }) then
+    error(('nvimos: a local branch %s exists already'):format(name), 0)
+  end
+  return switch({ '--track', '-b', name, remote_ref }, name, how)
 end
 
 -- Move the branch `base` from `old` to `new` with update-ref: refused when it moved meanwhile, and
