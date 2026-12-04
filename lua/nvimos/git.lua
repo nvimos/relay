@@ -193,22 +193,45 @@ function M.fetch_start(remote)
   local left = #names
   local nohooks = vim.fs.joinpath(vim.fn.stdpath('cache'), 'nvimos-no-hooks') -- never created
   for _, n in ipairs(names) do
-    vim.system({
+    -- The limit is our own timer, not vim.system's `timeout`: that one reports only once the
+    -- process's pipes close, and on Windows a child of git (the cmd\git.exe launcher's real git)
+    -- can hold them open after the kill, so the fetch never ended (GitHub's Windows runner).
+    local ended, proc = false, nil
+    local function settle(reason)
+      if ended then
+        return
+      end
+      ended = true
+      if reason then
+        job.failed[n] = reason
+      end
+      left = left - 1
+      if left == 0 then
+        finish()
+      end
+    end
+    local timer = vim.defer_fn(function()
+      settle(('timed out after %d s'):format(M.fetch_timeout_ms / 1000))
+      if proc then
+        pcall(proc.kill, proc, 9)
+      end
+    end, M.fetch_timeout_ms)
+    proc = vim.system({
       'git', '--no-optional-locks', '-c', 'core.hooksPath=' .. nohooks, '-c', 'core.fsmonitor=false',
       '-c', 'gc.auto=0', '-c', 'color.ui=false', 'fetch', '--prune', '--no-recurse-submodules', '--', n,
-    }, { cwd = root, text = true, env = env, timeout = M.fetch_timeout_ms }, function(r)
+    }, { cwd = root, text = true, env = env }, function(r)
       vim.schedule(function()
-        if r.code ~= 0 then
-          if r.signal ~= 0 or r.code == 124 then
-            job.failed[n] = ('timed out after %d s'):format(M.fetch_timeout_ms / 1000)
-          else
-            local err = vim.trim(r.stderr or '')
-            job.failed[n] = err ~= '' and err or ('git fetch exited with ' .. r.code)
-          end
+        if not timer:is_closing() then
+          timer:stop()
+          timer:close()
         end
-        left = left - 1
-        if left == 0 then
-          finish()
+        if r.code == 0 then
+          settle(nil)
+        elseif r.signal ~= 0 then
+          settle(('timed out after %d s'):format(M.fetch_timeout_ms / 1000))
+        else
+          local err = vim.trim(r.stderr or '')
+          settle(err ~= '' and err or ('git fetch exited with ' .. r.code))
         end
       end)
     end)
