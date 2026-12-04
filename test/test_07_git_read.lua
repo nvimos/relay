@@ -203,4 +203,28 @@ return {
       h.eq(nil, n:lua("return require('nvimos.git').diff_file(...)", 'b.txt', false))
     end,
   },
+  {
+    'git read: diff_all gives each side in one call, as diff_file gives each file',
+    function()
+      local d = h.repo()
+      h.write(d .. '/a.txt', { 'one', 'two', 'THREE', 'four', 'five' })
+      h.git(d, 'add', 'a.txt')
+      h.write(d .. '/a.txt', { 'one', 'two', 'THREE', 'four', 'FIVE' })
+      h.write(d .. '/b.txt', { 'B' })
+      h.write(d .. '/u.txt', { 'u1', 'u2' })
+      local n = h.nvim({ cwd = d })
+      local function all(staged)
+        return by_path(n:lua("return require('nvimos.git').diff_all(...)", staged))
+      end
+      local function one(path, staged)
+        return n:lua("return require('nvimos.git').diff_file(...)", path, staged)
+      end
+      local staged, unstaged = all(true), all(false)
+      h.eq(one('a.txt', true), staged['a.txt'])
+      h.eq(nil, staged['b.txt'])
+      h.eq(one('a.txt', false), unstaged['a.txt'])
+      h.eq(one('b.txt', false), unstaged['b.txt'])
+      h.eq(nil, unstaged['u.txt'])
+    end,
+  },
 }

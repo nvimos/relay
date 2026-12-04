@@ -545,6 +545,38 @@ function M.diff_file(path, staged)
   return f
 end
 
+--- out without the sections of unmerged files (`diff --cc`), which diffparse does not read.
+local function plain_sections(out)
+  if not out:find('diff --cc ', 1, true) then
+    return out
+  end
+  local kept, keep = {}, true
+  for line in (out .. '\n'):gmatch('(.-)\n') do
+    if line:sub(1, 5) == 'diff ' then
+      keep = line:sub(1, 11) == 'diff --git '
+    end
+    if keep then
+      kept[#kept + 1] = line
+    end
+  end
+  return table.concat(kept, '\n')
+end
+
+--- Every changed tracked file's diff on one side in one git call, as diff_file gives each:
+--- staged = index vs HEAD, otherwise work tree vs index. Untracked and unmerged files are not in it.
+function M.diff_all(staged)
+  local out = repo.git(diff_args(staged and { '--cached' } or {}))
+  local files = {}
+  for _, f in ipairs(diffparse.parse(plain_sections(out), true)) do
+    f._header = nil
+    for _, hk in ipairs(f.hunks) do
+      hk._raw = nil
+    end
+    files[#files + 1] = f
+  end
+  return files
+end
+
 -- Writes ---------------------------------------------------------------------------------------
 
 local api = vim.api
