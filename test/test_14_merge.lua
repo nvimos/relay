@@ -355,6 +355,54 @@ return {
     end,
   },
   {
+    'merge: an untracked file in the way refuses before anything moves, whatever the choice',
+    function()
+      local d = editing(5)
+      h.write(d .. '/c.txt', { 'my untracked' })
+      local n = h.nvim({ cwd = d })
+      local before = sha(d, 'main')
+      for _, how in ipairs({ 'refuse', 'stash', 'discard' }) do
+        local err = merge_fails(n, how)
+        h.ok(err:find('untracked files in the way of the merge: c.txt', 1, true), err)
+        h.eq(before, sha(d, 'main'), how)
+        h.eq({ 'my untracked' }, vim.fn.readfile(d .. '/c.txt'))
+        h.eq('mine', vim.fn.readfile(d .. '/b.txt')[5], how)
+        h.eq('', stashes(d))
+      end
+    end,
+  },
+  {
+    'merge: an edit to a file the merge renames is named, nothing moves',
+    function()
+      local d = h.repo()
+      h.git(d, 'checkout', '-q', '-b', 'feature')
+      h.git(d, 'mv', 'a.txt', 'z.txt')
+      h.git(d, 'commit', '-q', '-m', 'rename')
+      h.git(d, 'checkout', '-q', 'main')
+      h.write(d .. '/a.txt', { 'my a' })
+      local n = h.nvim({ cwd = d })
+      local before = sha(d, 'main')
+      local err = fails(n, 'forward', 'main', 'feature', before, sha(d, 'feature'), 'refuse')
+      h.ok(err:find('uncommitted changes in a.txt', 1, true), err)
+      h.eq(before, sha(d, 'main'))
+      h.eq({ 'my a' }, vim.fn.readfile(d .. '/a.txt'))
+    end,
+  },
+  {
+    'merge: a folder that cannot follow puts base back',
+    function()
+      local d = editing(nil)
+      local n = h.nvim({ cwd = d })
+      local before = sha(d, 'main')
+      h.write(d .. '/.git/index.lock', {})
+      local err = fails(n, 'forward', 'main', 'feature', before, sha(d, 'feature'), 'refuse')
+      h.ok(err:find('main was put back', 1, true), err)
+      h.eq(before, sha(d, 'main'))
+      vim.fn.delete(d .. '/.git/index.lock')
+      h.eq('M a.txt', vim.trim(h.git(d, 'status', '--porcelain')))
+    end,
+  },
+  {
     'merge: abort throws the worktree away and leaves base alone',
     function()
       local d = conflicting()

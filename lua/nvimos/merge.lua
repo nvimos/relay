@@ -200,8 +200,9 @@ local function overlap(paths)
   return out
 end
 
+-- Both names of a rename: the old one is a file of mine the merge takes away.
 local function changed(old, new)
-  return lines(repo.git({ 'diff', '--name-only', old, new }))
+  return lines(repo.git({ 'diff', '--name-only', '--no-renames', old, new }))
 end
 
 --- The commit base would move to if `head` were merged into it without a work tree, and base's
@@ -254,8 +255,8 @@ function M.check(base, head, path)
   local paths
   if path then
     local in_progress = pcall(repo.git, { 'rev-parse', '-q', '--verify', 'MERGE_HEAD' }, { cwd = path })
-    paths = in_progress and lines(repo.git({ 'diff', '--cached', '--name-only', 'HEAD' }, { cwd = path }))
-      or lines(repo.git({ 'diff', '--name-only', 'HEAD^1', 'HEAD' }, { cwd = path }))
+    paths = in_progress and lines(repo.git({ 'diff', '--cached', '--name-only', '--no-renames', 'HEAD' }, { cwd = path }))
+      or lines(repo.git({ 'diff', '--name-only', '--no-renames', 'HEAD^1', 'HEAD' }, { cwd = path }))
   else
     local old, new = M.tree_merge(base, head, false)
     paths = changed(old, new)
@@ -275,6 +276,56 @@ local function discard(files, old)
       repo.git({ 'rm', '-q', '-f', '--', f })
     end
   end
+end
+
+-- Untracked files, ignored ones too, where the merge writes or removes `paths`, or a folder of
+-- them: git refuses to bring the folder forward over these.
+local function in_the_way(paths)
+  if #paths == 0 then
+    return {}
+  end
+  local specs = {}
+  for _, f in ipairs(paths) do
+    specs[f] = true
+    local at = f:find('/', 1, true)
+    while at do
+      local dir = f:sub(1, at - 1)
+      local st = vim.uv.fs_stat(vim.fs.joinpath(repo.root(), dir))
+      if st and st.type == 'file' then
+        specs[dir] = true
+      end
+      at = f:find('/', at + 1, true)
+    end
+  end
+  local args = { '--literal-pathspecs', 'ls-files', '--others', '-z', '--' }
+  vim.list_extend(args, vim.tbl_keys(specs))
+  return vim.split(repo.git(args), '\0', { plain = true, trimempty = true })
+end
+
+-- Move base, then the folder (`discard` names the files thrown away in between). A folder that
+-- cannot follow puts base back: left moved, the old index would show as staged changes that undo
+-- the merge. A stash made for the merge is popped again.
+local function follow(base, head, old, commit, thrown, stashed)
+  local moved = false
+  local ok, err = pcall(function()
+    move_base(base, commit, old, head)
+    moved = true
+    discard(thrown, old)
+    repo.git({ 'read-tree', '-m', '-u', old, commit })
+  end)
+  if ok then
+    return
+  end
+  if moved then
+    repo.git({ 'update-ref', '-m', ('nvimos: merge %s undone'):format(head), 'refs/heads/' .. base, old, commit })
+  end
+  if stashed then
+    pcall(repo.git, { 'stash', 'pop', '-q', '--index' })
+  end
+  if moved then
+    err = ('%s\n%s was put back'):format(err, base)
+  end
+  error(err, 0)
 end
 
 -- Reload the loaded buffers on `paths` from disk.
@@ -314,31 +365,26 @@ function M.forward(base, head, old, commit, how, kept)
       :format(u.path, u.buf, where), 0)
   end
   local result = { commit = commit, behind = false }
-  if #o.files > 0 and how == 'refuse' then
-    error('nvimos: uncommitted changes in ' .. table.concat(o.files, ', ') .. where, 0)
-  end
   if #o.files > 0 and how == 'behind' then
     move_base(base, commit, old, head)
     result.behind = true
     return result
   end
-  if #o.files > 0 and how == 'discard' then
-    move_base(base, commit, old, head)
-    discard(o.files, old)
-  elseif #o.files > 0 and how == 'stash' then
+  local untracked = in_the_way(paths)
+  if #untracked > 0 then
+    error('nvimos: untracked files in the way of the merge: ' .. table.concat(untracked, ', ') .. where, 0)
+  end
+  if #o.files > 0 and how == 'refuse' then
+    error('nvimos: uncommitted changes in ' .. table.concat(o.files, ', ') .. where, 0)
+  end
+  local stashed = #o.files > 0 and how == 'stash'
+  if stashed then
     local args = { 'stash', 'push', '-q', '-m', 'ops: merge ' .. head, '--' }
     vim.list_extend(args, o.files)
     repo.git(args)
-    local ok, err = pcall(move_base, base, commit, old, head)
-    if not ok then
-      pcall(repo.git, { 'stash', 'pop', '-q', '--index' })
-      error(err, 0)
-    end
-  else
-    move_base(base, commit, old, head)
   end
-  repo.git({ 'read-tree', '-m', '-u', old, commit })
-  if how == 'stash' and #o.files > 0 then
+  follow(base, head, old, commit, how == 'discard' and o.files or {}, stashed)
+  if stashed then
     -- --index refuses a stash that conflicts; without it the files get markers and the stash stays
     if pcall(repo.git, { 'stash', 'apply', '-q', '--index' }) then
       repo.git({ 'stash', 'drop', '-q' })
