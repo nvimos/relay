@@ -67,6 +67,13 @@ function M.detached(git_dir)
   return line:match('^%x+$') and #line >= 40 and line:sub(1, 8) or nil
 end
 
+-- The subcommands whose paths after `--` are the names of files. Git reads them as patterns:
+-- `report[1].txt` also means `report1.txt`, and a restore of the one took the other along. `log`
+-- (History's path field) and `ls-files` (`:(glob)`) keep their patterns.
+local FILE_NAME_COMMANDS = {
+  add = true, rm = true, restore = true, reset = true, checkout = true, stash = true, diff = true, status = true,
+}
+
 --- Run git in the repo root. opts.stdin, opts.ok_codes (default { 0 }). Returns stdout; errors with
 --- stderr otherwise.
 function M.git(args, opts)
@@ -75,7 +82,8 @@ function M.git(args, opts)
   -- watcher reports a change, the GUI refreshes with another `git status`, and so on forever.
   local cmd = { 'git', '--no-optional-locks', '-c', 'core.quotepath=false', '-c', 'color.ui=false' }
   vim.list_extend(cmd, args)
-  local r = vim.system(cmd, { cwd = opts.cwd or M.root(), text = true, stdin = opts.stdin }):wait()
+  local env = FILE_NAME_COMMANDS[args[1]] and vim.tbl_contains(args, '--') and { GIT_LITERAL_PATHSPECS = '1' } or nil
+  local r = vim.system(cmd, { cwd = opts.cwd or M.root(), text = true, stdin = opts.stdin, env = env }):wait()
   local ok = false
   for _, c in ipairs(opts.ok_codes or { 0 }) do
     ok = ok or r.code == c
