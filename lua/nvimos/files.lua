@@ -51,14 +51,44 @@ function M.list(dirs)
   return out
 end
 
+-- Reload an unmodified buffer whose file changed on disk since it was read, without the question
+-- Neovim would ask (an RPC call would hang on it). True when it was behind.
+local function catch_up(buf)
+  if vim.bo[buf].modified then
+    return false
+  end
+  local stale = false
+  local id = api.nvim_create_autocmd('FileChangedShell', {
+    buffer = buf,
+    callback = function()
+      local why = vim.v.fcs_reason
+      stale = stale or why == 'changed' or why == 'conflict'
+      vim.v.fcs_choice = ''
+    end,
+  })
+  api.nvim_buf_call(buf, function()
+    vim.cmd('setlocal noautoread')
+    pcall(vim.cmd, 'checktime ' .. buf)
+    vim.cmd('setlocal autoread<')
+  end)
+  api.nvim_del_autocmd(id)
+  if stale then
+    api.nvim_buf_call(buf, function()
+      vim.cmd('silent edit!')
+    end)
+  end
+  return stale
+end
+
 --- Contents of files: { { path, exists, lines, buffer } }. A loaded buffer wins over the disk, so
---- unsaved edits in Neovim show up (buffer = true).
+--- unsaved edits in Neovim show up (buffer = true). One without edits is brought up to date first.
 function M.read(paths)
   local out = {}
   for _, p in ipairs(paths) do
     local full = repo.path(p)
     local buf = loaded_buf(full)
     if buf then
+      catch_up(buf)
       out[#out + 1] = { path = p, exists = true, buffer = true, lines = api.nvim_buf_get_lines(buf, 0, -1, false) }
     elseif vim.fn.filereadable(full) == 1 then
       out[#out + 1] = { path = p, exists = true, buffer = false, lines = vim.fn.readfile(full) }
@@ -83,11 +113,15 @@ function M.set_lines(path, edits)
   if buf and vim.bo[buf].modified then
     error('nvimos: ' .. path .. ' has unsaved changes in Neovim', 0)
   end
+  if buf and catch_up(buf) then
+    error('nvimos: ' .. path .. ' changed since it was read; refresh and try again', 0)
+  end
   if not buf then
     buf = vim.fn.bufadd(full)
     vim.fn.bufload(buf)
     created = true
   end
+  local before = not created and api.nvim_buf_get_lines(buf, 0, -1, false)
   local ok, err = pcall(function()
     local sorted = vim.deepcopy(edits)
     for _, e in ipairs(sorted) do
@@ -116,6 +150,10 @@ function M.set_lines(path, edits)
       end)
     end
     pcall(api.nvim_buf_delete, buf, { force = true })
+  elseif not ok and vim.bo[buf].modified then
+    -- the user's own buffer keeps no half of a refused edit
+    api.nvim_buf_set_lines(buf, 0, -1, false, before)
+    vim.bo[buf].modified = false
   end
   if not ok then
     error(err, 0)
@@ -187,18 +225,6 @@ local function read_all(fd, size)
   return table.concat(parts)
 end
 
-local function write_all(fd, data)
-  local off = 0
-  while off < #data do
-    local n, err = vim.uv.fs_write(fd, data:sub(off + 1), off)
-    if not n or n == 0 then
-      return nil, err or 'short write'
-    end
-    off = off + n
-  end
-  return true
-end
-
 local function bytes_of(data)
   local out = {}
   for i = 1, #data do
@@ -258,12 +284,7 @@ function M.write_bytes(path, bytes)
   local buf = unmodified_buf(full, path)
   local data = from_bytes(path, bytes)
   vim.fn.mkdir(vim.fs.dirname(full), 'p')
-  local fd, err = vim.uv.fs_open(full, 'w', 438)
-  if not fd then
-    error('nvimos: cannot write ' .. path .. ': ' .. tostring(err), 0)
-  end
-  local ok, werr = write_all(fd, data)
-  vim.uv.fs_close(fd)
+  local ok, werr = require('nvimos.safe_write').write(full, data)
   if not ok then
     error('nvimos: cannot write ' .. path .. ': ' .. tostring(werr), 0)
   end
