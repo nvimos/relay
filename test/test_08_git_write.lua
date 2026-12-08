@@ -176,6 +176,34 @@ return {
     end,
   },
   {
+    'git write: rebase_overwrites names the files of base and of every replayed commit',
+    function()
+      local d = h.repo()
+      local function commit(name)
+        h.write(d .. '/' .. name, { 'theirs' })
+        h.git(d, 'add', '-f', name)
+        h.git(d, 'commit', '-q', '-m', name)
+      end
+      h.git(d, 'checkout', '-q', '-b', 'feature')
+      commit('mid.log')
+      h.git(d, 'rm', '-q', 'mid.log')
+      h.git(d, 'commit', '-q', '-m', 'drop mid.log')
+      h.git(d, 'checkout', '-q', 'main')
+      commit('up.log')
+      h.git(d, 'checkout', '-q', 'feature')
+      h.write(d .. '/.git/info/exclude', { '*.log' })
+      for _, name in ipairs({ 'mid.log', 'up.log', 'unrelated.log' }) do
+        h.write(d .. '/' .. name, { 'mine' })
+      end
+      local n = h.nvim({ cwd = d })
+      local ask = "return require('nvimos.git').rebase_overwrites(...)"
+      local files = n:lua(ask, 'main', 'feature')
+      table.sort(files)
+      h.eq('mid.log up.log', table.concat(files, ' '))
+      h.eq(0, #n:lua(ask, 'feature', 'feature'))
+    end,
+  },
+  {
     'git write: merge fast-forwards a base that head already contains, without checking it out',
     function()
       local d = h.repo()

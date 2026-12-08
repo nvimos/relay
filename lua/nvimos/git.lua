@@ -750,6 +750,31 @@ function M.checkout_overwrites(ref)
   return require('nvimos.merge').in_the_way(vim.split(out, '\0', { plain = true, trimempty = true }))
 end
 
+--- The untracked files, ignored ones too, where M.rebase(base, head) writes or removes a file:
+--- `base`'s files, those of every commit it replays (one added and removed again in between too),
+--- and `head`'s when it is checked out first. Empty when there is nothing to rebase.
+function M.rebase_overwrites(base, head)
+  if base == head or vim.trim(repo.git({ 'rev-list', '--count', head .. '..' .. base })) == '0' then
+    return {}
+  end
+  local paths = {}
+  local function add(args)
+    vim.list_extend(paths, vim.split(repo.git(args), '\0', { plain = true, trimempty = true }))
+  end
+  local function lacking(ref)
+    add({ 'diff', '--cached', '--name-only', '--no-renames', '--diff-filter=D', '-z', ref, '--' })
+  end
+  lacking(base)
+  if vim.trim(repo.git({ 'branch', '--show-current' })) ~= head then
+    lacking(head)
+  end
+  add({
+    'log', '--no-merges', '--right-only', '--cherry-pick', '--no-renames', '--no-show-signature',
+    '--diff-filter=d', '--name-only', '--format=', '-z', base .. '...' .. head, '--',
+  })
+  return require('nvimos.merge').in_the_way(paths)
+end
+
 function M.checkout(branch, how)
   return switch({ branch }, branch, how)
 end
