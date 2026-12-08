@@ -814,6 +814,7 @@ function M.merge(base, head, how)
     local r = mg.forward(base, head, old, commit, how)
     return how and r or r.commit
   end
+  require('nvimos.merge').refuse_untracked(base, head)
   local merged, err = pcall(repo.git, { 'merge', '--no-ff', '-m', ("Merge branch '%s' into %s"):format(head, base), head })
   if not merged then
     local files = vim.trim(repo.git({ 'diff', '--name-only', '--diff-filter=U' }))

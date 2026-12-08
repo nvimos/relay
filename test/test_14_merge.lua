@@ -86,6 +86,24 @@ local function stashes(d)
   return vim.trim(h.git(d, 'stash', 'list'))
 end
 
+-- A `read-tree` that fails, leaving `partly` half merged, as with a file another program holds.
+local function half_read_tree(n, partly)
+  n:lua([[
+    local partly = ...
+    local repo = require('nvimos.repo')
+    local real = repo.git
+    repo.git = function(args, opts)
+      if args[1] ~= 'read-tree' then
+        return real(args, opts)
+      end
+      if partly ~= vim.NIL then
+        vim.fn.writefile({ 'half merged' }, partly)
+      end
+      error('nvimos: git read-tree: cannot write', 0)
+    end
+  ]], partly or vim.NIL)
+end
+
 return {
   {
     'merge: check names the merged files I am editing and their unsaved buffers',
@@ -400,6 +418,73 @@ return {
       h.eq(before, sha(d, 'main'))
       vim.fn.delete(d .. '/.git/index.lock')
       h.eq('M a.txt', vim.trim(h.git(d, 'status', '--porcelain')))
+    end,
+  },
+  {
+    'merge: a stash that cannot come back after a failed merge is named in the error',
+    function()
+      local d = editing(5)
+      local n = h.nvim({ cwd = d })
+      half_read_tree(n, d .. '/b.txt')
+      local err = merge_fails(n, 'stash')
+      h.ok(err:find('git stash', 1, true) and err:find('ops: merge feature', 1, true) and err:find('may remain', 1, true), err)
+      h.ok(stashes(d):find('ops: merge feature', 1, true), stashes(d))
+    end,
+  },
+  {
+    'merge: discard gives my edits back when the folder cannot follow',
+    function()
+      local d = editing(5)
+      local n = h.nvim({ cwd = d })
+      local before = sha(d, 'main')
+      half_read_tree(n)
+      merge_fails(n, 'discard')
+      h.eq(before, sha(d, 'main'))
+      h.eq('mine', vim.fn.readfile(d .. '/b.txt')[5])
+      h.eq('', stashes(d))
+    end,
+  },
+  {
+    'merge: discard leaves no stash when the merge goes through, a staged deletion too',
+    function()
+      local d = editing(nil)
+      h.git(d, 'rm', '-q', 'b.txt')
+      local n = h.nvim({ cwd = d })
+      git_merge(n, 'discard')
+      h.eq('feature', vim.fn.readfile(d .. '/b.txt')[1])
+      h.eq('', stashes(d))
+    end,
+  },
+  {
+    'merge: an untracked file that differs only in case is in the way, where git ignores case',
+    function()
+      local d = editing(5)
+      if vim.trim(h.git(d, 'config', '--default', 'false', '--get', 'core.ignorecase')) ~= 'true' then
+        return
+      end
+      h.write(d .. '/C.txt', { 'my notes' })
+      local n = h.nvim({ cwd = d })
+      local before = sha(d, 'main')
+      local err = merge_fails(n, 'discard')
+      h.ok(err:find('untracked files in the way of the merge: C.txt', 1, true), err)
+      h.eq(before, sha(d, 'main'))
+      h.eq('mine', vim.fn.readfile(d .. '/b.txt')[5])
+      h.eq({ 'my notes' }, vim.fn.readfile(d .. '/C.txt'))
+    end,
+  },
+  {
+    'merge: with a clean folder an ignored file is not written over',
+    function()
+      local d = editing(nil)
+      h.git(d, 'checkout', '-q', '--', 'a.txt')
+      h.write(d .. '/.git/info/exclude', { 'c.txt' })
+      h.write(d .. '/c.txt', { 'my secrets' })
+      local n = h.nvim({ cwd = d })
+      local before = sha(d, 'main')
+      local err = merge_fails(n)
+      h.ok(err:find('untracked files in the way of the merge: c.txt', 1, true), err)
+      h.eq(before, sha(d, 'main'))
+      h.eq({ 'my secrets' }, vim.fn.readfile(d .. '/c.txt'))
     end,
   },
   {

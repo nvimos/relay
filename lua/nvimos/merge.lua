@@ -297,15 +297,84 @@ local function in_the_way(paths)
       at = f:find('/', at + 1, true)
     end
   end
-  local args = { '--literal-pathspecs', 'ls-files', '--others', '-z', '--' }
-  vim.list_extend(args, vim.tbl_keys(specs))
+  -- Where the file system ignores case, my Notes.txt is the merge's notes.txt.
+  local ignorecase = vim.trim(repo.git({ 'config', '--type=bool', '--default', 'false', '--get', 'core.ignorecase' }))
+  local magic = ignorecase == 'true' and ':(icase,literal)' or ':(literal)'
+  local args = { 'ls-files', '--others', '-z', '--' }
+  for _, spec in ipairs(vim.tbl_keys(specs)) do
+    table.insert(args, magic .. spec)
+  end
   return vim.split(repo.git(args), '\0', { plain = true, trimempty = true })
 end
 
+--- Refuse a merge of `head` into `base` (checked out here, folder clean) that would write over an
+--- untracked file: `git merge` does that to ignored files without a word.
+function M.refuse_untracked(base, head)
+  local out = repo.git({ 'merge-tree', '--write-tree', '--name-only', base, head }, { ok_codes = { 0, 1 } })
+  local untracked = in_the_way(changed('refs/heads/' .. base, vim.trim(lines(out)[1])))
+  if #untracked > 0 then
+    error('nvimos: untracked files in the way of the merge: ' .. table.concat(untracked, ', '), 0)
+  end
+end
+
+local function stash_top()
+  return vim.trim(repo.git({ 'rev-parse', '-q', '--verify', 'refs/stash' }, { ok_codes = { 0, 1 } }))
+end
+
+-- Stash `files`; nil when there was nothing git could save (the top is then not ours).
+local function stash_push(head, files)
+  local before = stash_top()
+  local args = { 'stash', 'push', '-q', '-m', 'ops: merge ' .. head, '--' }
+  vim.list_extend(args, files)
+  repo.git(args)
+  local after = stash_top()
+  return after ~= before and after or nil
+end
+
+-- A stash entry of everything uncommitted, with the folder left as it is.
+local function snapshot(head)
+  local sha = vim.trim(repo.git({ 'stash', 'create', 'ops: merge ' .. head }))
+  if sha == '' then
+    return nil
+  end
+  repo.git({ 'stash', 'store', '-q', '-m', 'ops: merge ' .. head, sha })
+  return sha
+end
+
+local function drop(sha)
+  if stash_top() == sha then
+    repo.git({ 'stash', 'drop', '-q' })
+  end
+end
+
+-- My edits back from the stash entry `sha`: popped, or, after a discard, the discarded files only.
+-- False leaves the entry; a pop never writes over what is in the folder.
+local function give_back(sha, discarded)
+  if #discarded == 0 then
+    return stash_top() == sha and (pcall(repo.git, { 'stash', 'pop', '-q', '--index' }))
+  end
+  return (pcall(function()
+    for _, f in ipairs(discarded) do
+      local mode, blob = repo.git({ 'ls-tree', sha .. '^2', '--', f }):match('^(%d+) %a+ (%x+)\t')
+      if mode then
+        repo.git({ 'update-index', '--add', '--cacheinfo', ('%s,%s,%s'):format(mode, blob, f) })
+      else
+        repo.git({ 'update-index', '--force-remove', '--', f })
+      end
+      if pcall(repo.git, { 'cat-file', '-e', sha .. ':' .. f }) then
+        repo.git({ 'restore', '--source=' .. sha, '--worktree', '--', f })
+      else
+        vim.fn.delete(vim.fs.joinpath(repo.root(), f))
+      end
+    end
+    drop(sha)
+  end))
+end
+
 -- Move base, then the folder (`discard` names the files thrown away in between). A folder that
--- cannot follow puts base back: left moved, the old index would show as staged changes that undo
--- the merge. A stash made for the merge is popped again.
-local function follow(base, head, old, commit, thrown, stashed)
+-- cannot follow puts base back (left moved, the old index would show as staged changes that undo
+-- the merge) and gives my edits back from the stash entry `saved`, or says where they are.
+local function follow(base, head, old, commit, thrown, saved)
   local moved = false
   local ok, err = pcall(function()
     move_base(base, commit, old, head)
@@ -316,16 +385,16 @@ local function follow(base, head, old, commit, thrown, stashed)
   if ok then
     return
   end
+  local notes = { tostring(err) }
   if moved then
-    repo.git({ 'update-ref', '-m', ('nvimos: merge %s undone'):format(head), 'refs/heads/' .. base, old, commit })
+    local back = pcall(repo.git, { 'update-ref', '-m', ('nvimos: merge %s undone'):format(head), 'refs/heads/' .. base, old, commit })
+    table.insert(notes, base .. (back and ' was put back' or ' could not be put back: it moved again'))
   end
-  if stashed then
-    pcall(repo.git, { 'stash', 'pop', '-q', '--index' })
+  if saved and not give_back(saved, thrown) then
+    table.insert(notes, ("your edits are in git stash ('ops: merge %s', %s); merged files may remain in the folder")
+      :format(head, saved:sub(1, 9)))
   end
-  if moved then
-    err = ('%s\n%s was put back'):format(err, base)
-  end
-  error(err, 0)
+  error(table.concat(notes, '\n'), 0)
 end
 
 -- Reload the loaded buffers on `paths` from disk.
@@ -377,14 +446,18 @@ function M.forward(base, head, old, commit, how, kept)
   if #o.files > 0 and how == 'refuse' then
     error('nvimos: uncommitted changes in ' .. table.concat(o.files, ', ') .. where, 0)
   end
-  local stashed = #o.files > 0 and how == 'stash'
-  if stashed then
-    local args = { 'stash', 'push', '-q', '-m', 'ops: merge ' .. head, '--' }
-    vim.list_extend(args, o.files)
-    repo.git(args)
+  local thrown = how == 'discard' and o.files or {}
+  -- what I discard is kept in the stash too, until the folder has followed
+  local saved
+  if #o.files > 0 and how == 'stash' then
+    saved = stash_push(head, o.files)
+  elseif #thrown > 0 then
+    saved = snapshot(head)
   end
-  follow(base, head, old, commit, how == 'discard' and o.files or {}, stashed)
-  if stashed then
+  follow(base, head, old, commit, thrown, saved)
+  if saved and #thrown > 0 then
+    drop(saved)
+  elseif saved then
     -- --index refuses a stash that conflicts; without it the files get markers and the stash stays
     if pcall(repo.git, { 'stash', 'apply', '-q', '--index' }) then
       repo.git({ 'stash', 'drop', '-q' })
