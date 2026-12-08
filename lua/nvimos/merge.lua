@@ -6,7 +6,13 @@ local repo = require('nvimos.repo')
 
 local M = {}
 
-local MARKERS = { '^<<<<<<<', '^=======$', '^>>>>>>>' }
+-- `|||||||` starts the base section of merge.conflictStyle diff3 and zdiff3.
+local MARKERS = { '^<<<<<<<', '^|||||||$', '^||||||| ', '^=======$', '^>>>>>>>' }
+
+local function is_base(line)
+  line = line:gsub('\r$', '')
+  return line == '|||||||' or line:match('^||||||| ') ~= nil
+end
 
 local function lines(text)
   return vim.split(text, '\n', { plain = true, trimempty = true })
@@ -97,12 +103,14 @@ function M.hunks(path, file)
     if bare(line):match('^<<<<<<<') then
       cur = { ours = {}, theirs = {} }
       side = 'ours'
+    elseif cur and is_base(line) then
+      side = 'base'
     elseif cur and bare(line):match('^=======$') then
       side = 'theirs'
     elseif cur and bare(line):match('^>>>>>>>') then
       table.insert(out, cur)
       cur, side = nil, nil
-    elseif cur then
+    elseif cur and side ~= 'base' then
       table.insert(cur[side], line)
     end
   end
@@ -116,34 +124,49 @@ function M.pick(path, file, index, side)
     error('nvimos: side must be ours or theirs', 0)
   end
   local full = vim.fs.joinpath(path, file)
-  local text = vim.fn.readfile(full)
+  -- the bytes, not readfile: every line keeps its own ending, and the file its byte order mark
+  local f = assert(io.open(full, 'rb'))
+  local data = f:read('*a')
+  f:close()
+  local bom = data:sub(1, 3) == '\239\187\191' and data:sub(1, 3) or ''
   local out, n, cur, mode, keep = {}, 0, nil, nil, nil
-  for _, line in ipairs(text) do
-    if bare(line):match('^<<<<<<<') then
+  for chunk in data:sub(#bom + 1):gmatch('[^\n]*\n?') do
+    local line = chunk:gsub('\r?\n$', '')
+    if chunk == '' then
+      break
+    elseif bare(line):match('^<<<<<<<') then
       n = n + 1
-      cur = { raw = { line }, ours = {}, theirs = {} }
+      cur = { raw = { chunk }, ours = {}, theirs = {}, base = {} }
       mode = 'ours'
+    elseif cur and is_base(line) then
+      table.insert(cur.raw, chunk)
+      mode = 'base'
     elseif cur and bare(line):match('^=======$') then
-      table.insert(cur.raw, line)
+      table.insert(cur.raw, chunk)
       mode = 'theirs'
     elseif cur and bare(line):match('^>>>>>>>') then
-      table.insert(cur.raw, line)
+      table.insert(cur.raw, chunk)
       keep = n == index and cur[side] or cur.raw
       for _, l in ipairs(keep) do
         table.insert(out, l)
       end
       cur, mode = nil, nil
     elseif cur then
-      table.insert(cur.raw, line)
-      table.insert(cur[mode], line)
+      table.insert(cur.raw, chunk)
+      table.insert(cur[mode], chunk)
     else
-      table.insert(out, line)
+      table.insert(out, chunk)
     end
   end
   if n < index then
     error(('nvimos: %s has no conflict hunk %d'):format(file, index), 0)
   end
-  vim.fn.writefile(out, full)
+  -- a hunk whose end marker is missing stays as it was
+  vim.list_extend(out, cur and cur.raw or {})
+  local ok, err = require('nvimos.safe_write').write(full, bom .. table.concat(out))
+  if not ok then
+    error(('nvimos: cannot write %s: %s'):format(file, tostring(err)), 0)
+  end
 end
 
 --- Mark a file resolved (`git add`), refused while it still has a conflict marker at the start of a line.
