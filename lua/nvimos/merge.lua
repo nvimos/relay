@@ -76,6 +76,84 @@ local function remove_worktree(path)
   end
 end
 
+-- What `start` left in the merge worktree, one line per path: `C` for a conflicted one (`-` else),
+-- the hash of its bytes (`-`: no file) and the path. Kept in the worktree's git dir, so it goes with it.
+local function record_path(path)
+  return vim.trim(repo.git({ 'rev-parse', '--absolute-git-dir' }, { cwd = path })) .. '/ops-start'
+end
+
+local function names(out)
+  return vim.split(out, '\0', { plain = true, trimempty = true })
+end
+
+local function hashes(path, files)
+  local out, there = {}, {}
+  for _, f in ipairs(files) do
+    local st = vim.uv.fs_stat(vim.fs.joinpath(path, f))
+    out[f] = '-'
+    if st and st.type == 'file' then
+      table.insert(there, f)
+    end
+  end
+  if #there > 0 then
+    local sums = lines(repo.git({ 'hash-object', '--no-filters', '--stdin-paths' },
+      { cwd = path, stdin = table.concat(there, '\n') .. '\n' }))
+    for i, f in ipairs(there) do
+      out[f] = vim.trim(sums[i])
+    end
+  end
+  return out
+end
+
+local function record(path, conflicted)
+  local files = names(repo.git({ 'diff', '--name-only', '--no-renames', '-z', 'HEAD' }, { cwd = path }))
+  for _, f in ipairs(conflicted) do
+    if not vim.tbl_contains(files, f) then
+      table.insert(files, f)
+    end
+  end
+  local sums, text = hashes(path, files), {}
+  for _, f in ipairs(files) do
+    table.insert(text, ('%s %s %s\n'):format(vim.tbl_contains(conflicted, f) and 'C' or '-', sums[f], f))
+  end
+  local out = assert(io.open(record_path(path), 'wb'))
+  out:write(table.concat(text))
+  out:close()
+end
+
+--- The files of the merge in the worktree at `path` that hold work of mine (resolved, or changed
+--- since the merge was started): what throwing it away loses. nil when it cannot be told (a merge
+--- started without a record).
+function M.work(path)
+  local file = io.open(record_path(path), 'rb')
+  if not file then
+    return nil
+  end
+  local was, files = {}, {}
+  for line in file:read('*a'):gmatch('[^\n]+') do
+    local mark, sum, name = line:match('^(%S) (%S+) (.*)$')
+    was[name] = { conflicted = mark == 'C', sum = sum }
+    table.insert(files, name)
+  end
+  file:close()
+  local status = repo.git({ 'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all' }, { cwd = path })
+  for _, entry in ipairs(names(status)) do
+    local name = entry:sub(4)
+    if not was[name] then
+      table.insert(files, name)
+    end
+  end
+  local sums, unresolved, out = hashes(path, files), M.unmerged(path), {}
+  for _, f in ipairs(files) do
+    local w = was[f]
+    if not w or sums[f] ~= w.sum or (w.conflicted and not vim.tbl_contains(unresolved, f)) then
+      table.insert(out, f)
+    end
+  end
+  table.sort(out)
+  return out
+end
+
 --- Start the merge of `head` into `base` in its worktree, detached at base's commit, and leave it
 --- in progress (`merge --no-commit`). Returns { path, files } with the conflicted files (empty when
 --- the merge is clean; it is still in progress, finish commits it). A worktree left from before is
@@ -91,6 +169,7 @@ function M.start(base, head)
     remove_worktree(path)
     error('nvimos: git merge: ' .. vim.trim(r.stderr ~= '' and r.stderr or r.stdout), 0)
   end
+  record(path, files)
   return { path = path, files = files }
 end
 

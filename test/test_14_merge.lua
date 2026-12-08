@@ -68,6 +68,29 @@ local waiting_case = {
   end,
 }
 
+local work_case = {
+  'merge: work names what throwing the open merge away loses',
+  function()
+    local d = conflicting()
+    local n = h.nvim({ cwd = d })
+    local s = start(n)
+    local function work()
+      return table.concat(M(n, 'work', s.path), ' ')
+    end
+    h.eq('', work())
+    h.write(s.path .. '/c.txt', { 'edited' })
+    h.write(s.path .. '/mine.txt', { 'mine' })
+    h.eq('c.txt mine.txt', work())
+    resolve(n, s.path)
+    h.eq('b.txt c.txt mine.txt', work())
+    h.git(s.path, 'commit', '-q', '-am', 'kept')
+    h.eq('b.txt c.txt mine.txt', work())
+    os.remove(vim.trim(h.git(s.path, 'rev-parse', '--absolute-git-dir')) .. '/ops-start')
+    h.ok(n:lua("return require('nvimos.merge').work(...) == nil", s.path), 'no record: cannot tell')
+    M(n, 'abort', s.path)
+  end,
+}
+
 -- A clean merge onto the checked-out main: b.txt has five lines, feature changes line 1 and adds
 -- c.txt. My uncommitted edits: a.txt (the merge does not touch it) and b.txt at `line` (1: the same
 -- line as feature, 5: another one).
@@ -127,6 +150,7 @@ end
 
 return {
   waiting_case,
+  work_case,
   {
     'merge: check names the merged files I am editing and their unsaved buffers',
     function()
