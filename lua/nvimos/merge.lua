@@ -94,6 +94,45 @@ function M.start(base, head)
   return { path = path, files = files }
 end
 
+--- The merge that waits in `head`'s folder, which `start` would delete: { path, files, unresolved,
+--- can_go_on }, nil when there is none. `files` are its conflicted files; `can_go_on` is whether it
+--- was made from the commits base and head have now. A folder git cannot read is an error, so
+--- nothing is deleted then.
+function M.waiting(base, head)
+  local path = M.path_for(head)
+  if not vim.uv.fs_stat(vim.fs.joinpath(path, '.git')) then
+    return nil
+  end
+  local at = vim.trim(repo.git({ 'rev-parse', 'HEAD' }, { cwd = path }))
+  local function ok(args, cwd)
+    return (pcall(repo.git, args, { cwd = cwd }))
+  end
+  local sides = { 'HEAD', 'MERGE_HEAD' }
+  if not ok({ 'rev-parse', '-q', '--verify', 'MERGE_HEAD' }, path) then
+    -- committed already (a refused finish keeps it): it waits while base lacks it
+    if not ok({ 'rev-parse', '-q', '--verify', 'HEAD^2' }, path)
+      or ok({ 'merge-base', '--is-ancestor', at, 'refs/heads/' .. base }) then
+      return nil
+    end
+    sides = { 'HEAD^1', 'HEAD^2' }
+  end
+  local made = lines(repo.git({ 'rev-parse', sides[1], sides[2] }, { cwd = path }))
+  local unresolved = M.unmerged(path)
+  local files = M.preflight(made[1], made[2])
+  for _, f in ipairs(unresolved) do
+    if not vim.tbl_contains(files, f) then
+      table.insert(files, f)
+    end
+  end
+  local now = lines(repo.git({ 'rev-parse', 'refs/heads/' .. base, head }))
+  return {
+    path = path,
+    files = files,
+    unresolved = unresolved,
+    can_go_on = #files > 0 and vim.deep_equal(now, made),
+  }
+end
+
 --- The conflict hunks of a file in the worktree, in order. Each hunk: { ours = {...}, theirs = {...} }
 --- with the lines of each side, as they stand between the markers.
 function M.hunks(path, file)
@@ -301,9 +340,9 @@ local function discard(files, old)
   end
 end
 
--- Untracked files, ignored ones too, where the merge writes or removes `paths`, or a folder of
--- them: git refuses to bring the folder forward over these.
-local function in_the_way(paths)
+--- Untracked files, ignored ones too, where a merge or checkout writes or removes `paths`, or a
+--- folder of them.
+function M.in_the_way(paths)
   if #paths == 0 then
     return {}
   end
@@ -323,18 +362,31 @@ local function in_the_way(paths)
   -- Where the file system ignores case, my Notes.txt is the merge's notes.txt.
   local ignorecase = vim.trim(repo.git({ 'config', '--type=bool', '--default', 'false', '--get', 'core.ignorecase' }))
   local magic = ignorecase == 'true' and ':(icase,literal)' or ':(literal)'
-  local args = { 'ls-files', '--others', '-z', '--' }
-  for _, spec in ipairs(vim.tbl_keys(specs)) do
-    table.insert(args, magic .. spec)
+  -- in batches: Windows limits a command line to 32,767 characters
+  local out, args, length = {}, {}, 0
+  local function list()
+    if #args > 0 then
+      local found = repo.git(vim.list_extend({ 'ls-files', '--others', '-z', '--' }, args))
+      vim.list_extend(out, vim.split(found, '\0', { plain = true, trimempty = true }))
+      args, length = {}, 0
+    end
   end
-  return vim.split(repo.git(args), '\0', { plain = true, trimempty = true })
+  for _, spec in ipairs(vim.tbl_keys(specs)) do
+    if length + #spec > 20000 then
+      list()
+    end
+    table.insert(args, magic .. spec)
+    length = length + #spec + #magic + 3
+  end
+  list()
+  return out
 end
 
 --- Refuse a merge of `head` into `base` (checked out here, folder clean) that would write over an
 --- untracked file: `git merge` does that to ignored files without a word.
 function M.refuse_untracked(base, head)
   local out = repo.git({ 'merge-tree', '--write-tree', '--name-only', base, head }, { ok_codes = { 0, 1 } })
-  local untracked = in_the_way(changed('refs/heads/' .. base, vim.trim(lines(out)[1])))
+  local untracked = M.in_the_way(changed('refs/heads/' .. base, vim.trim(lines(out)[1])))
   if #untracked > 0 then
     error('nvimos: untracked files in the way of the merge: ' .. table.concat(untracked, ', '), 0)
   end
@@ -462,7 +514,7 @@ function M.forward(base, head, old, commit, how, kept)
     result.behind = true
     return result
   end
-  local untracked = in_the_way(paths)
+  local untracked = M.in_the_way(paths)
   if #untracked > 0 then
     error('nvimos: untracked files in the way of the merge: ' .. table.concat(untracked, ', ') .. where, 0)
   end

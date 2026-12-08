@@ -743,6 +743,13 @@ local function switch(args, label, how)
   return true
 end
 
+--- The untracked files, ignored ones too, that a forced checkout of `ref` writes over or removes:
+--- where `ref` has a path that the index lacks.
+function M.checkout_overwrites(ref)
+  local out = repo.git({ 'diff', '--cached', '--name-only', '--no-renames', '--diff-filter=D', '-z', ref, '--' })
+  return require('nvimos.merge').in_the_way(vim.split(out, '\0', { plain = true, trimempty = true }))
+end
+
 function M.checkout(branch, how)
   return switch({ branch }, branch, how)
 end

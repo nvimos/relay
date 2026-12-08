@@ -47,6 +47,27 @@ local function resolve(n, path)
   M(n, 'add', path, 'b.txt')
 end
 
+local waiting_case = {
+  'merge: waiting describes the merge that start would delete, committed or not',
+  function()
+    local d = conflicting()
+    local n = h.nvim({ cwd = d })
+    h.ok(n:lua("return require('nvimos.merge').waiting(...) == nil", 'main', 'feature'))
+    local s = start(n)
+    local w = M(n, 'waiting', 'main', 'feature')
+    h.eq('b.txt', table.concat(w.unresolved, ' '))
+    h.ok(w.can_go_on, 'made from the commits main and feature have')
+    resolve(n, s.path)
+    h.git(s.path, 'commit', '-q', '-m', 'kept')
+    w = M(n, 'waiting', 'main', 'feature')
+    h.eq('b.txt', table.concat(w.files, ' '))
+    h.eq(0, #w.unresolved)
+    h.git(d, 'commit', '-q', '--allow-empty', '-m', 'main moved')
+    h.ok(not M(n, 'waiting', 'main', 'feature').can_go_on, 'main moved')
+    M(n, 'abort', s.path)
+  end,
+}
+
 -- A clean merge onto the checked-out main: b.txt has five lines, feature changes line 1 and adds
 -- c.txt. My uncommitted edits: a.txt (the merge does not touch it) and b.txt at `line` (1: the same
 -- line as feature, 5: another one).
@@ -105,6 +126,7 @@ local function half_read_tree(n, partly)
 end
 
 return {
+  waiting_case,
   {
     'merge: check names the merged files I am editing and their unsaved buffers',
     function()

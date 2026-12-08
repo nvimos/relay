@@ -156,6 +156,26 @@ return {
     end,
   },
   {
+    'git write: checkout_overwrites names the untracked and ignored files a forced checkout takes',
+    function()
+      local d = h.repo()
+      h.git(d, 'checkout', '-q', '-b', 'other')
+      h.write(d .. '/notes.txt', { 'theirs' })
+      h.write(d .. '/out.log', { 'theirs' })
+      h.git(d, 'add', '-f', 'notes.txt', 'out.log')
+      h.git(d, 'commit', '-q', '-m', 'other')
+      h.git(d, 'checkout', '-q', 'main')
+      h.write(d .. '/.git/info/exclude', { '*.log' })
+      h.write(d .. '/notes.txt', { 'mine' })
+      h.write(d .. '/out.log', { 'mine' })
+      h.write(d .. '/unrelated.txt', { 'mine' })
+      local n = h.nvim({ cwd = d })
+      local files = n:lua("return require('nvimos.git').checkout_overwrites(...)", 'refs/heads/other')
+      table.sort(files)
+      h.eq('notes.txt out.log', table.concat(files, ' '))
+    end,
+  },
+  {
     'git write: merge fast-forwards a base that head already contains, without checking it out',
     function()
       local d = h.repo()
