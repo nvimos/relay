@@ -225,18 +225,6 @@ local function read_all(fd, size)
   return table.concat(parts)
 end
 
-local function write_all(fd, data)
-  local off = 0
-  while off < #data do
-    local n, err = vim.uv.fs_write(fd, data:sub(off + 1), off)
-    if not n or n == 0 then
-      return nil, err or 'short write'
-    end
-    off = off + n
-  end
-  return true
-end
-
 local function bytes_of(data)
   local out = {}
   for i = 1, #data do
@@ -296,12 +284,7 @@ function M.write_bytes(path, bytes)
   local buf = unmodified_buf(full, path)
   local data = from_bytes(path, bytes)
   vim.fn.mkdir(vim.fs.dirname(full), 'p')
-  local fd, err = vim.uv.fs_open(full, 'w', 438)
-  if not fd then
-    error('nvimos: cannot write ' .. path .. ': ' .. tostring(err), 0)
-  end
-  local ok, werr = write_all(fd, data)
-  vim.uv.fs_close(fd)
+  local ok, werr = require('nvimos.safe_write').write(full, data)
   if not ok then
     error('nvimos: cannot write ' .. path .. ': ' .. tostring(werr), 0)
   end

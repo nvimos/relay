@@ -201,14 +201,9 @@ end
 
 local function write_text(full, text)
   vim.fn.mkdir(vim.fs.dirname(full), 'p')
-  local fd = vim.uv.fs_open(full, 'w', 438)
-  if not fd then
-    error('nvimos: cannot write ' .. full, 0)
-  end
-  local ok, res, err = pcall(vim.uv.fs_write, fd, text, 0)
-  vim.uv.fs_close(fd)
-  if not ok or res == nil then
-    error('nvimos: cannot write ' .. full .. ': ' .. tostring(ok and err or res), 0)
+  local ok, err = require('nvimos.safe_write').write(full, text, true)
+  if not ok then
+    error('nvimos: cannot write ' .. full .. ': ' .. tostring(err), 0)
   end
 end
 
