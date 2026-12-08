@@ -607,6 +607,19 @@ function reload(path)
   vim.cmd.checktime(buf)
 end
 
+local function same_lines(shown, now)
+  if #shown ~= #now then
+    return false
+  end
+  for i, l in ipairs(shown) do
+    local n = now[i]
+    if l.kind ~= n.kind or l.text ~= n.text or (l.no_eol == true) ~= (n.no_eol == true) then
+      return false
+    end
+  end
+  return true
+end
+
 -- Find the hunk with these start lines in a fresh diff, as a patch for git apply.
 local function hunk_patch(path, staged, hunk)
   local f = M._diff_file_raw(path, staged)
@@ -615,6 +628,10 @@ local function hunk_patch(path, staged, hunk)
   end
   for _, hk in ipairs(f.hunks) do
     if hk.old_start == hunk.old_start and hk.new_start == hunk.new_start then
+      -- hunk.lines (optional): what the client showed; other lines under the same starts are not it
+      if hunk.lines and not same_lines(hunk.lines, hk.lines) then
+        break
+      end
       local patch = vim.list_extend(vim.deepcopy(f._header), hk._raw)
       return table.concat(patch, '\n') .. '\n', f
     end
