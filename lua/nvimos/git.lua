@@ -312,39 +312,55 @@ function M.merged(base)
   return list
 end
 
---- The local branches checked out in a linked worktree (not the main checkout): { { branch, path } }.
+--- Every worktree of the repository, the main checkout first:
+--- { { path, head (short), branch (nil when detached), main } }.
 function M.worktrees()
   local root = vim.fs.normalize(repo.root())
-  local list, path = {}, nil
-  for _, line in ipairs(lines(repo.git({ 'worktree', 'list', '--porcelain' }))) do
-    path = line:match('^worktree (.+)$') or path
-    local branch = line:match('^branch refs/heads/(.+)$')
-    if branch and path and vim.fs.normalize(path) ~= root then list[#list + 1] = { branch = branch, path = path } end
+  local list, cur = {}, nil
+  local function flush()
+    if cur then
+      cur.main = vim.fs.normalize(cur.path) == root
+      list[#list + 1] = cur
+    end
+    cur = nil
   end
+  for _, line in ipairs(vim.split(repo.git({ 'worktree', 'list', '--porcelain' }), '\n', { plain = true })) do
+    local path = line:match('^worktree (.+)$')
+    if path then
+      flush()
+      cur = { path = path, head = '' }
+    elseif cur then
+      local head = line:match('^HEAD (%x+)$')
+      if head then cur.head = head:sub(1, 7) end
+      cur.branch = line:match('^branch refs/heads/(.+)$') or cur.branch
+    end
+  end
+  flush()
+  table.sort(list, function(a, b) return a.main and not b.main end)
   return list
+end
+
+--- The linked worktree (not the main checkout) at `path`, or an error.
+local function linked_worktree(path)
+  for _, w in ipairs(M.worktrees()) do
+    if not w.main and vim.fs.normalize(w.path) == vim.fs.normalize(path) then return w end
+  end
+  error(('nvimos: %s is not a linked worktree of this repository'):format(path), 0)
 end
 
 --- The uncommitted changes of the linked worktree at `path`, as `git status --porcelain` lines
 --- (staged, unstaged and untracked): work that is on no branch. Only a worktree of this repository.
 function M.worktree_changes(path)
-  for _, w in ipairs(M.worktrees()) do
-    if vim.fs.normalize(w.path) == vim.fs.normalize(path) then
-      return lines(repo.git({ '-C', w.path, 'status', '--porcelain', '--untracked-files=all' }))
-    end
-  end
-  error(('nvimos: %s is not a linked worktree of this repository'):format(path), 0)
+  local w = linked_worktree(path)
+  return lines(repo.git({ '-C', w.path, 'status', '--porcelain', '--untracked-files=all' }))
 end
 
 --- Detach HEAD in the linked worktree at `path`: its branch is free to be merged into or checked out
 --- elsewhere; its files and uncommitted changes stay. Only a worktree of this repository.
 function M.detach_worktree(path)
-  for _, w in ipairs(M.worktrees()) do
-    if vim.fs.normalize(w.path) == vim.fs.normalize(path) then
-      repo.git({ '-C', w.path, 'checkout', '--detach' })
-      return true
-    end
-  end
-  error(('nvimos: %s is not a linked worktree of this repository'):format(path), 0)
+  local w = linked_worktree(path)
+  repo.git({ '-C', w.path, 'checkout', '--detach' })
+  return true
 end
 
 local REC = '\30' -- record separator, %x1e: a commit message may hold newlines, never this
