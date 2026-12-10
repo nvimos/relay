@@ -280,8 +280,28 @@ function M.fast_forward(branch, how)
     end
     repo.git({ 'reset', '-q', '--hard', up })
   elseif how == 'stash' then
+    local before = vim.trim(repo.git({ 'rev-parse', 'HEAD' }))
     repo.git({ 'stash', 'push', '-q', '-m', 'nvimos: before fast-forwarding ' .. branch })
     local ok, err = pcall(repo.git, { 'merge', '--ff-only', '-q', up })
+    if ok then
+      -- A change to a file the fast-forward changed too stays in the stash: popping it conflicts,
+      -- and git writes its markers into the user's file (Ops' verify run, 2026-12-10).
+      local moved = {}
+      for _, p in ipairs(lines(repo.git({ 'diff', '--name-only', before, 'HEAD' }))) do
+        moved[p] = true
+      end
+      local both = {}
+      for _, p in ipairs(lines(repo.git({ 'stash', 'show', '--name-only', 'stash@{0}' }))) do
+        if moved[p] then
+          both[#both + 1] = p
+        end
+      end
+      if #both > 0 then
+        reload()
+        error('nvimos: fast-forwarded; your changes stay in the stash, the fast-forward also changed '
+          .. table.concat(both, ', '), 0)
+      end
+    end
     local popped, perr = pcall(repo.git, { 'stash', 'pop', '-q' })
     reload()
     if not ok then
