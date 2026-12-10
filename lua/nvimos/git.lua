@@ -312,6 +312,41 @@ function M.merged(base)
   return list
 end
 
+--- The local branches checked out in a linked worktree (not the main checkout): { { branch, path } }.
+function M.worktrees()
+  local root = vim.fs.normalize(repo.root())
+  local list, path = {}, nil
+  for _, line in ipairs(lines(repo.git({ 'worktree', 'list', '--porcelain' }))) do
+    path = line:match('^worktree (.+)$') or path
+    local branch = line:match('^branch refs/heads/(.+)$')
+    if branch and path and vim.fs.normalize(path) ~= root then list[#list + 1] = { branch = branch, path = path } end
+  end
+  return list
+end
+
+--- The uncommitted changes of the linked worktree at `path`, as `git status --porcelain` lines
+--- (staged, unstaged and untracked): work that is on no branch. Only a worktree of this repository.
+function M.worktree_changes(path)
+  for _, w in ipairs(M.worktrees()) do
+    if vim.fs.normalize(w.path) == vim.fs.normalize(path) then
+      return lines(repo.git({ '-C', w.path, 'status', '--porcelain', '--untracked-files=all' }))
+    end
+  end
+  error(('nvimos: %s is not a linked worktree of this repository'):format(path), 0)
+end
+
+--- Detach HEAD in the linked worktree at `path`: its branch is free to be merged into or checked out
+--- elsewhere; its files and uncommitted changes stay. Only a worktree of this repository.
+function M.detach_worktree(path)
+  for _, w in ipairs(M.worktrees()) do
+    if vim.fs.normalize(w.path) == vim.fs.normalize(path) then
+      repo.git({ '-C', w.path, 'checkout', '--detach' })
+      return true
+    end
+  end
+  error(('nvimos: %s is not a linked worktree of this repository'):format(path), 0)
+end
+
 local REC = '\30' -- record separator, %x1e: a commit message may hold newlines, never this
 
 --- Commits in base..head, newest first: { { sha, short, author, date, subject, message } },
