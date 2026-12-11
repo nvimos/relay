@@ -961,13 +961,17 @@ function M.merge(base, head, how)
     return how and r or r.commit
   end
   require('nvimos.merge').refuse_untracked(base, head)
-  local merged, err = pcall(repo.git, { 'merge', '--no-ff', '-m', ("Merge branch '%s' into %s"):format(head, base), head })
+  local mg = require('nvimos.merge')
+  local args = mg.own_rerere()
+  vim.list_extend(args, { 'merge', '--no-ff', '-m', ("Merge branch '%s' into %s"):format(head, base), head })
+  local merged, err = pcall(repo.git, args)
   if not merged then
     local files = vim.trim(repo.git({ 'diff', '--name-only', '--diff-filter=U' }))
+    local note = mg.replay_note()
     pcall(repo.git, { 'merge', '--abort' })
     reload()
     if files ~= '' then
-      error('nvimos: merge conflict in ' .. table.concat(vim.split(files, '\n'), ', ') .. ' (merge undone)', 0)
+      error('nvimos: merge conflict in ' .. table.concat(vim.split(files, '\n'), ', ') .. ' (merge undone)' .. note, 0)
     end
     error(err, 0)
   end
@@ -994,13 +998,17 @@ function M.rebase(base, head)
   if current ~= head then
     repo.git({ 'checkout', '-q', head })
   end
-  local rebased, err = pcall(repo.git, { 'rebase', base })
+  local mg = require('nvimos.merge')
+  local args = mg.own_rerere()
+  vim.list_extend(args, { 'rebase', base })
+  local rebased, err = pcall(repo.git, args)
   if not rebased then
     local files = vim.trim(repo.git({ 'diff', '--name-only', '--diff-filter=U' }))
+    local note = mg.replay_note()
     pcall(repo.git, { 'rebase', '--abort' })
     reload()
     if files ~= '' then
-      error('nvimos: rebase conflict in ' .. table.concat(vim.split(files, '\n'), ', ') .. ' (rebase undone)', 0)
+      error('nvimos: rebase conflict in ' .. table.concat(vim.split(files, '\n'), ', ') .. ' (rebase undone)' .. note, 0)
     end
     error(err, 0)
   end

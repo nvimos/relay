@@ -534,6 +534,33 @@ return {
     end,
   },
   {
+    -- the user's own config has rerere with autoUpdate: git fills in and stages a fix it recorded
+    -- before and stops with nothing unmerged; Merge and Rebase still name the conflict (Ops' review,
+    -- 2026-12-11)
+    'merge: with rerere and autoUpdate in my config, a conflict it fills in is still named and undone',
+    function()
+      local d = conflicting()
+      h.git(d, 'config', 'rerere.enabled', 'true')
+      h.git(d, 'config', 'rerere.autoUpdate', 'true')
+      pcall(h.git, d, 'merge', 'feature') -- the conflict; I resolve it once by hand, rerere records
+      h.write(d .. '/b.txt', { 'both' })
+      h.git(d, 'add', '.')
+      h.git(d, 'commit', '-q', '-m', 'resolved')
+      h.git(d, 'reset', '-q', '--hard', 'HEAD~1')
+      local n = h.nvim({ cwd = d })
+      local before = sha(d, 'main')
+      local err = merge_fails(n)
+      h.ok(err:find('merge conflict in b.txt (merge undone); your git (rerere) had earlier fixes for b.txt', 1, true), err)
+      h.eq(before, sha(d, 'main'))
+      h.eq({ 'main' }, vim.fn.readfile(d .. '/b.txt'))
+      local head = sha(d, 'feature')
+      h.keep(n:lua("return require('nvimos.merge').path_for('feature')") .. '.rebase')
+      err = fails(n, 'rebase', 'main', 'feature')
+      h.ok(err:find('rebase conflict in b.txt (rebase undone); your git (rerere)', 1, true), err)
+      h.eq(head, sha(d, 'feature'))
+    end,
+  },
+  {
     'merge: abort throws the worktree away and leaves base alone',
     function()
       local d = conflicting()

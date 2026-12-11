@@ -60,6 +60,61 @@ function M.unmerged(path)
   return out == '' and {} or lines(out)
 end
 
+--- For a merge or rebase that stops at the first conflict and undoes itself: the user's own
+--- rerere config (`rerere.enabled`, or unset with an `rr-cache` folder, as git decides) fills in
+--- fixes it recorded before, and with `rerere.autoUpdate` stages them, so git stops with nothing
+--- unmerged and the stop read as an unknown failure (Ops' review, 2026-12-11). With rerere on this
+--- returns the git options that keep such files unmerged, so they count as the conflicts they are.
+function M.own_rerere(cwd)
+  local ok, on = pcall(repo.git, { 'config', '--type=bool', '--get', 'rerere.enabled' }, { cwd = cwd, ok_codes = { 0, 1 } })
+  on = ok and vim.trim(on) or ''
+  if on == 'false' then
+    return {}
+  end
+  if on ~= 'true' then
+    local dir = vim.trim(repo.git({ 'rev-parse', '--git-common-dir' }, { cwd = cwd }))
+    if not (dir:match('^%a:') or dir:match('^/')) then
+      dir = vim.fs.joinpath(cwd or repo.root(), dir)
+    end
+    if not vim.uv.fs_stat(vim.fs.joinpath(dir, 'rr-cache')) then
+      return {}
+    end
+  end
+  return { '-c', 'rerere.autoUpdate=false' }
+end
+
+--- The note for unmerged files in `cwd` that rerere filled in (both sides staged, no markers in the
+--- file), or ''.
+function M.replay_note(cwd)
+  local root = cwd or repo.root()
+  local sides = {}
+  for _, l in ipairs(lines(repo.git({ 'ls-files', '-u' }, { cwd = cwd }))) do
+    local meta, f = l:match('^(.-)\t(.*)$')
+    if f then
+      sides[f] = sides[f] or {}
+      sides[f][meta:match('(%d)$')] = true
+    end
+  end
+  local names = {}
+  for f, st in pairs(sides) do
+    if st['2'] and st['3'] then
+      local fh = io.open(vim.fs.joinpath(root, f), 'rb')
+      local text = fh and fh:read('*a') or nil
+      if fh then
+        fh:close()
+      end
+      if text and not text:find('\0', 1, true) and not text:find('\n<<<<<<< ') and not text:find('^<<<<<<< ') then
+        names[#names + 1] = f
+      end
+    end
+  end
+  table.sort(names)
+  if #names == 0 then
+    return ''
+  end
+  return '; your git (rerere) had earlier fixes for ' .. table.concat(names, ', ') .. ': Merge beside shows them to check'
+end
+
 --- Where the merge worktree for `head` lives: %TEMP%\nvimos-ops\merge.<repo>.<branch>, `/` in the
 --- branch name becomes `-`. Without TEMP (Linux), the system's temp folder: a relative path would
 --- be taken from two different folders by Neovim and git.
@@ -693,13 +748,17 @@ function M.rebase(base, head)
   vim.fn.mkdir(vim.fs.dirname(path), 'p')
   remove_worktree(path)
   repo.git({ 'worktree', 'add', '--detach', path, old })
-  local r = vim.system({ 'git', 'rebase', base }, { cwd = path, text = true }):wait()
+  local cmd = { 'git' }
+  vim.list_extend(cmd, M.own_rerere(path))
+  vim.list_extend(cmd, { 'rebase', base })
+  local r = vim.system(cmd, { cwd = path, text = true }):wait()
   if r.code ~= 0 then
     local files = M.unmerged(path)
+    local note = M.replay_note(path)
     pcall(repo.git, { 'rebase', '--abort' }, { cwd = path })
     remove_worktree(path)
     if #files > 0 then
-      error('nvimos: rebase conflict in ' .. table.concat(files, ', ') .. ' (rebase undone)', 0)
+      error('nvimos: rebase conflict in ' .. table.concat(files, ', ') .. ' (rebase undone)' .. note, 0)
     end
     error('nvimos: git rebase: ' .. vim.trim(r.stderr ~= '' and r.stderr or r.stdout), 0)
   end
