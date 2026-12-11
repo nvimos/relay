@@ -260,6 +260,7 @@ local reload, require_clean -- defined with the other writes below
 --- The checked-out branch: `git merge --ff-only @{upstream}` behind the same guard as checkout
 --- (uncommitted changes refuse unless `how` is 'stash' or 'force'). Any other branch moves without
 --- touching the folder: `git fetch . refs/remotes/<remote>/<name>:refs/heads/<branch>`.
+--- Returns true, or with 'stash' a note when the changes clash with the fast-forward and stay stashed.
 function M.fast_forward(branch, how)
   if how == vim.NIL then
     how = nil
@@ -280,37 +281,62 @@ function M.fast_forward(branch, how)
     end
     repo.git({ 'reset', '-q', '--hard', up })
   elseif how == 'stash' then
-    local before = vim.trim(repo.git({ 'rev-parse', 'HEAD' }))
-    repo.git({ 'stash', 'push', '-q', '-m', 'nvimos: before fast-forwarding ' .. branch })
-    local ok, err = pcall(repo.git, { 'merge', '--ff-only', '-q', up })
-    if ok then
-      -- A change to a file the fast-forward changed too stays in the stash: popping it conflicts,
-      -- and git writes its markers into the user's file (Ops' verify run, 2026-12-10).
-      local moved = {}
-      for _, p in ipairs(lines(repo.git({ 'diff', '--name-only', before, 'HEAD' }))) do
-        moved[p] = true
-      end
-      local both = {}
-      for _, p in ipairs(lines(repo.git({ 'stash', 'show', '--name-only', 'stash@{0}' }))) do
-        if moved[p] then
-          both[#both + 1] = p
-        end
-      end
-      if #both > 0 then
-        reload()
-        error('nvimos: fast-forwarded; your changes stay in the stash, the fast-forward also changed '
-          .. table.concat(both, ', '), 0)
-      end
+    local message = 'nvimos: before fast-forwarding ' .. branch
+    local function stash_tip()
+      local found, tip = pcall(repo.git, { 'rev-parse', '-q', '--verify', 'refs/stash' })
+      return found and vim.trim(tip) or ''
     end
-    local popped, perr = pcall(repo.git, { 'stash', 'pop', '-q' })
-    reload()
+    local older = stash_tip()
+    repo.git({ 'stash', 'push', '-q', '-m', message })
+    -- a change stash cannot save (a submodule's own edits, or none at all) makes no entry: then
+    -- stash@{0} is an older stash of the user's, never to be popped here (Ops' review, 2026-12-11)
+    local stashed = stash_tip() ~= older
+    local kept = ' Your changes are kept in the stash as stash@{0} "' .. message .. '".'
+    local ok, err = pcall(repo.git, { 'merge', '--ff-only', '-q', up })
     if not ok then
+      if stashed and not pcall(repo.git, { 'stash', 'pop', '-q' }) then
+        -- the tree was HEAD before the pop and the stash is still there: nothing is lost
+        repo.git({ 'reset', '--hard', '-q', 'HEAD' })
+        err = err .. kept
+      end
+      reload()
       error(err, 0)
     end
-    if not popped then
-      error('nvimos: fast-forwarded, but your changes did not apply back (kept in the stash): ' .. perr, 0)
+    if not stashed then
+      reload()
+      return true
     end
-    return true
+    -- The changes come back only when they merge cleanly with what the fast-forward brought: a
+    -- conflicting pop writes git's markers into the user's file (Ops' verify run, 2026-12-10). A
+    -- three-way merge in memory decides, so edits to other lines of a changed file come back too;
+    -- a clash stays in the stash and the caller gets a note (the fast-forward itself worked).
+    -- Exit 0: clean, 1: conflicts (the files follow the tree id), else (a git before 2.40 has no
+    -- --merge-base): try the pop.
+    local r = vim.system({ 'git', '-c', 'core.quotepath=false', 'merge-tree', '--write-tree', '--name-only',
+      '--merge-base=stash@{0}^1', 'HEAD', 'stash@{0}' }, { cwd = repo.root(), text = true }):wait()
+    local clashed = {}
+    if r.code == 1 then
+      local seen = {}
+      for i, l in ipairs(vim.split(r.stdout, '\n', { plain = true })) do
+        if i > 1 and l == '' then
+          break
+        end
+        if i > 1 and not seen[l] then
+          seen[l] = true
+          clashed[#clashed + 1] = l
+        end
+      end
+    else
+      if pcall(repo.git, { 'stash', 'pop', '-q' }) then
+        reload()
+        return true
+      end
+      repo.git({ 'reset', '--hard', '-q', 'HEAD' }) -- as above: the stash still has it all
+    end
+    reload()
+    return ('Fast-forwarded %s. Your changes clash with it%s; they are kept in the stash as stash@{0} "%s" '
+      .. '(git stash pop, after a commit or in a worktree).'):format(
+      branch, #clashed > 0 and (' in ' .. table.concat(clashed, ', ')) or '', message)
   else
     repo.git({ 'merge', '--ff-only', '-q', up })
   end
