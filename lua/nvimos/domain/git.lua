@@ -151,7 +151,7 @@ local function watch_dir(dir, filter, why, prefix, skip)
 end
 
 -- Planning dirs of the Tasks mode (in the planning folder, see tracking.lua): edits there (by an agent, a CLI, an editor) send why=files.
-local PLANNING = { 'backlog', 'openspec', 'legacy' }
+local PLANNING = { 'backlog', 'openspec' }
 
 local function planning_file(name)
   return not name:match('%.swp$') and not name:match('~$') and not name:match('%.tmp$')
